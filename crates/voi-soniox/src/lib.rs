@@ -29,7 +29,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tracing::{error, info, warn};
 
 pub const DEFAULT_URL: &str = "wss://stt-rt.soniox.com/transcribe-websocket";
-pub const DEFAULT_MODEL: &str = "stt-rt-v5";
+pub const DEFAULT_MODEL: &str = "stt-rt-v6";
 
 /// A healthy connect takes about 0.6 s and the slowest seen took 2.5 s.
 ///

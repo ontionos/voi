@@ -72,7 +72,7 @@ No inference required.
 Config sent per stream:
 
 ```json
-{ "model": "stt-rt-v5",
+{ "model": "stt-rt-v6",
   "audio_format": "pcm_s16le",
   "sample_rate": "<native>",
   "num_channels": 1,
@@ -233,7 +233,7 @@ work went into making one travelling highlight look like light rather than a
 line — four failed approaches, each documented in `overlay.rs` with why it
 failed.
 
-**File transcription was added.** A different model (`stt-async-v4`), a
+**File transcription was added.** A different model (`stt-async-v6`), a
 different protocol, and up to five hours per request. It uses diarization
 because a file has no sides.
 

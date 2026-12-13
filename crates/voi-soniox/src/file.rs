@@ -19,7 +19,7 @@ use crate::Token;
 
 const API: &str = "https://api.soniox.com/v1";
 /// The async model. Unrelated to the real-time one, and better on long audio.
-pub const DEFAULT_MODEL: &str = "stt-async-v4";
+pub const DEFAULT_MODEL: &str = "stt-async-v6";
 
 /// Progress, for something to show while a long file is processed.
 #[derive(Debug, Clone, PartialEq)]

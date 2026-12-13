@@ -148,6 +148,10 @@ you choose another. With AirPods, choose the MacBook's own: opening the AirPods'
 microphone switches them from music to headset mode and interrupts whatever is
 playing.
 
+Dictionary's **Copy** puts every word on the clipboard as one line, commas between —
+what Voi Mobile takes. **Paste List** adds the words on the clipboard (commas,
+semicolons or line breaks between them) and skips the ones already there.
+
 Launch at login is kept by macOS, not by Voi: it is the same switch as System
 Settings ▸ General ▸ Login Items, and works for the installed `/Applications/Voi.app`
 only. From a shell: `/Applications/Voi.app/Contents/MacOS/Voi --launch-at-login on|off|status`.

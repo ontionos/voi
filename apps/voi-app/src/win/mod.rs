@@ -474,6 +474,7 @@ impl App {
             self.settings_at = settings.place(ctx.pixels_per_point());
             self.settings_frames = 0;
             hook::capture(false);
+            hook::watch_paste(0);
             self.settings = None;
         }
     }

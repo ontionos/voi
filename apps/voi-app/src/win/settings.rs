@@ -105,6 +105,10 @@ pub struct Settings {
     microphones: (Vec<String>, Option<String>),
     /// The footer's message: it stays until the next one, as on the Mac.
     status: String,
+    /// Said in place of the next save's receipt: what Paste List did.
+    note: Option<String>,
+    /// Ctrl+V presses already pasted (see [`hook::pastes`]).
+    pastes: u32,
     hotkey_note: Option<(Color32, String)>,
     frames: u64,
     hwnd: isize,
@@ -141,6 +145,8 @@ impl Settings {
             // On the Mac the footer opens on the settings file's path, or the
             // Accessibility note; Windows needs no such permission.
             status: path,
+            note: None,
+            pastes: hook::pastes(),
             hotkey_note: None,
             frames: 0,
             hwnd: 0,
@@ -196,6 +202,7 @@ impl Settings {
         if self.hwnd == 0 {
             self.hwnd = super::find_window(TITLE);
             super::glass::apply(self.hwnd);
+            hook::watch_paste(self.hwnd);
         }
         super::glass::popup(self.hwnd);
 
@@ -216,6 +223,7 @@ impl Settings {
         // Dragging anywhere but on a control moves the window — registered
         // before every control, so the controls, on top of it, get theirs.
         let drag = ui.interact(glass, ui.scope_id().with("drag"), Sense::drag());
+        clipboard_in(ui.ctx(), &mut self.pastes);
         if drag.drag_started() {
             if let Some((x, y)) = super::window_origin(self.hwnd) {
                 let (cx, cy) = super::cursor();
@@ -234,6 +242,7 @@ impl Settings {
             _ => self.dictionary(&mut page),
         }
         self.footer(page.ui, content);
+        clipboard_out(page.ui.ctx());
         // The circle, Esc, or Ctrl+W (the Mac's ⌘W) close it.
         close
             || page.ui.ctx().input(|i| {
@@ -482,6 +491,56 @@ impl Settings {
         let colour = if used > prefs::MAX_CONTEXT_CHARS { Color32::from_rgb(255, 69, 58) } else { secondary() };
         let y = HEIGHT - (FOOTER + 26.0) + 6.0;
         page.ui.painter().text(page.at(PAD + GROUP - 4.0, y + 7.0), Align2::RIGHT_CENTER, label, FontId::proportional(11.0), colour);
+
+        // Under the box on the left, level with the count, as on the Mac.
+        let mut left = PAD;
+        for (title, id) in [("Copy", "dictionary-copy"), ("Paste List", "dictionary-paste")] {
+            let width = page.ui.painter().layout_no_wrap(title.into(), FontId::proportional(11.0), text()).size().x + 20.0;
+            let rect = Rect::from_min_size(page.at(left, y + 7.0 - 10.0), Vec2::new(width, 20.0));
+            left += width + 4.0;
+            if !small_button(page.ui, rect, title, id) {
+                continue;
+            }
+            if id == "dictionary-copy" {
+                self.copy_dictionary();
+            } else {
+                self.paste_list();
+            }
+        }
+    }
+
+    /// The whole dictionary on the clipboard as one line, commas between:
+    /// what Voi Mobile takes, and what Paste List takes back.
+    fn copy_dictionary(&mut self) {
+        let terms = prefs::parse_list(&self.terms);
+        self.status = if super::paste::copy(&prefs::join_list(&terms)) {
+            format!("Copied {} as one line.", terms_word(terms.len()))
+        } else {
+            "The clipboard would not take the dictionary.".into()
+        };
+    }
+
+    /// The words on the clipboard added to the end of the dictionary —
+    /// commas, semicolons or line breaks between them — skipping any already
+    /// in it. Saved at the next autosave, which says this instead of its
+    /// usual receipt.
+    fn paste_list(&mut self) {
+        let pasted = super::paste::text().unwrap_or_default();
+        let mut terms = prefs::parse_list(&self.terms);
+        let (added, skipped) = prefs::merge_list(&mut terms, &pasted);
+        let said = match (added, skipped) {
+            (0, 0) => "No words on the clipboard.".to_string(),
+            (0, _) => format!("Nothing new: {} already here.", terms_word(skipped)),
+            (_, 0) => format!("Added {}.", terms_word(added)),
+            _ => format!("Added {}; {} already here.", terms_word(added), skipped),
+        };
+        if added > 0 {
+            self.terms = prefs::join_list(&terms);
+            self.draft.terms = terms;
+            self.note = Some(said);
+        } else {
+            self.status = said;
+        }
     }
 
     fn footer(&self, ui: &mut egui::Ui, content: Rect) {
@@ -547,13 +606,14 @@ impl Settings {
         }
         let count: usize = self.draft.terms.iter().map(|t| t.chars().count() + 2).sum();
         if count > prefs::MAX_CONTEXT_CHARS {
+            self.note = None;
             self.status = format!("The dictionary is {count} characters; Soniox takes about {}. Not saved.", prefs::MAX_CONTEXT_CHARS);
             return None;
         }
         match prefs::save(&self.draft) {
             Ok(()) => {
                 let back = prefs::load();
-                self.status = confirmation(&back);
+                self.status = self.note.take().unwrap_or_else(|| confirmation(&back));
                 self.last = back.clone();
                 self.draft = back.clone();
                 Some(back)
@@ -789,6 +849,63 @@ fn slider(ui: &mut egui::Ui, rect: Rect, value: &mut f64, range: std::ops::Range
     ui.painter().rect_filled(Rect::from_min_max(track.min, Pos2::new(x, track.bottom())), CornerRadius::same(3), accent());
     let knob = Rect::from_center_size(Pos2::new(x, rect.center().y), Vec2::new(knob_w, 14.0));
     ui.painter().rect_filled(knob, CornerRadius::same(7), rgba(0.87, 0.87, 0.87, 1.0));
+}
+
+/// "1 term", "50 terms".
+fn terms_word(n: usize) -> String {
+    format!("{n} term{}", if n == 1 { "" } else { "s" })
+}
+
+/// Ctrl+V in Settings, from Windows' clipboard.
+///
+/// egui is built here without a clipboard of the system's (that would bring
+/// in a crate for images and more), so its own Ctrl+V pastes only what was
+/// copied inside Settings. Its paste is dropped, and when the keyboard hook
+/// has counted a Ctrl+V in this window, what is on Windows' clipboard is
+/// pasted instead, into whichever field has the cursor.
+fn clipboard_in(ctx: &egui::Context, seen: &mut u32) {
+    let pressed = hook::pastes();
+    let text = if pressed != *seen {
+        *seen = pressed;
+        super::paste::text().map(|t| t.replace("\r\n", "\n")).filter(|t| !t.is_empty())
+    } else {
+        None
+    };
+    ctx.input_mut(|i| {
+        i.events.retain(|e| !matches!(e, egui::Event::Paste(_)));
+        if let Some(text) = text {
+            i.events.push(egui::Event::Paste(text));
+        }
+    });
+}
+
+/// Ctrl+C and Ctrl+X in Settings, onto Windows' clipboard: egui's own copy
+/// stays inside the app (see [`clipboard_in`]).
+fn clipboard_out(ctx: &egui::Context) {
+    let copied = ctx.output(|o| {
+        o.commands.iter().rev().find_map(|c| match c {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        })
+    });
+    if let Some(text) = copied.filter(|t| !t.is_empty()) {
+        super::paste::copy(&text);
+    }
+}
+
+/// A small push button: Dictionary's Copy and Paste List.
+fn small_button(ui: &mut egui::Ui, rect: Rect, title: &str, id: &str) -> bool {
+    let resp = ui.interact(rect, ui.scope_id().with(id), Sense::click());
+    let fill = if resp.is_pointer_button_down_on() {
+        rgba(1.0, 1.0, 1.0, 0.18)
+    } else if resp.hovered() {
+        rgba(1.0, 1.0, 1.0, 0.13)
+    } else {
+        rgba(1.0, 1.0, 1.0, 0.09)
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, title, FontId::proportional(11.0), text());
+    resp.clicked()
 }
 
 /// The Mac's ↺ (arrow.counterclockwise), with its tooltip.

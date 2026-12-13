@@ -536,7 +536,11 @@ Details are in §6.
 | 89–424 | `NSScrollView` inset 6 on every side of the box: x 26, width `GROUP-12` = **508**, height box − 12 = 335 (S:438-441). Vertical scroller on, no background (S:444-445). |
 | — | Inside it an `NSTextView`: plain text (`setRichText(false)`), no background, **13 pt** system font, text container inset **(4, 6)**, wraps to width (S:446-463). No placeholder. |
 | 436–450 | Count label: x **280**, width **256** (right edge 536), height 14, right-aligned, `monospacedDigitSystemFont` **11 pt**, weight 0.0, `secondaryLabelColor`; **`systemRedColor`** when over the limit (S:465-473, 664-669) |
+| 433–453 | Two small push buttons, left, level with the count: **Copy** (48×20, x 20) and **Paste List** (72×20, 4 pt after it), 11 pt. Copy: `join_list` of the terms on the clipboard, footer `"Copied {n} term{s} as one line."`. Paste List: `merge_list` of the clipboard into the terms (exact duplicates skipped), saved at once; footer `"Added {n} term{s}."`, `"Added {n} term{s}; {m} already here."`, `"Nothing new: {m} term{s} already here."` or `"No words on the clipboard."` |
 | — | Spare 20 pt |
+
+- Keys: an (unshown) main menu with an Edit menu gives Settings ⌘C, ⌘V, ⌘X, ⌘A, ⌘Z, ⇧⌘Z (`mac::edit_menu`). On Windows egui has no system clipboard (that would add arboard and `image`): Ctrl+C/Ctrl+X are copied onto Windows' clipboard from egui's `CopyText`, and Ctrl+V, counted by the keyboard hook while Settings is in front, pastes Windows' clipboard (`clipboard_in` / `clipboard_out`).
+- `Voi --check-dictionary` (Mac): the saved dictionary copied out, pasted into an unshown plain-text view, split as Voi Mobile splits it and compared with `settings.json`; ⌘C on the selection; Paste List twice; the buttons' frames. Private pasteboards only, nothing written, counts only.
 
 - Field: `Prefs.terms: Vec<String>`, default empty (P:305). Shown as `join_list`, i.e. `", "`-separated on a single line; stored as `parse_list(text)`.
 - Count text (S:658-663): **`"{n} term{s} · {used} of about 10000 characters"`**. `s` is empty when n == 1. `used` = Σ(characters of each term + 2). `MAX_CONTEXT_CHARS = 10_000` (P:15) is printed without a thousands separator. It updates on every poll, about every 0.5 s.

@@ -158,8 +158,28 @@ define_class!(
         fn open_settings_action(&self, _sender: Option<&AnyObject>) {
             let Some(mtm) = MainThreadMarker::new() else { return };
             let mut slot = self.ivars().settings.borrow_mut();
-            let settings = slot.get_or_insert_with(|| Settings::new(mtm));
+            let settings = slot.get_or_insert_with(|| {
+                let settings = Settings::new(mtm);
+                settings.set_target(self);
+                settings
+            });
             settings.show();
+        }
+
+        /// Settings ▸ Dictionary ▸ Copy: every word, as one line.
+        #[unsafe(method(copyDictionary:))]
+        fn copy_dictionary_action(&self, _sender: Option<&AnyObject>) {
+            if let Some(settings) = self.ivars().settings.borrow().as_ref() {
+                settings.copy_dictionary(&NSPasteboard::generalPasteboard());
+            }
+        }
+
+        /// Settings ▸ Dictionary ▸ Paste List: the clipboard's words added.
+        #[unsafe(method(pasteDictionary:))]
+        fn paste_dictionary_action(&self, _sender: Option<&AnyObject>) {
+            if let Some(settings) = self.ivars().settings.borrow().as_ref() {
+                settings.paste_list(&NSPasteboard::generalPasteboard());
+            }
         }
 
         /// Download the newer build's DMG, in the browser.
@@ -596,6 +616,38 @@ fn menu_item(
     }
 }
 
+/// The app's main menu, which an accessory app never shows: only an Edit
+/// menu, for its keys.
+///
+/// A Mac app's ⌘C is not the text field's: the key goes to the main menu,
+/// and the menu item sends `copy:` to whatever has the keyboard. With no main
+/// menu, ⌘C, ⌘V, ⌘X, ⌘A and ⌘Z in Settings did nothing at all — the
+/// dictionary could be neither copied out nor pasted in.
+pub(crate) fn edit_menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
+    let main = NSMenu::init(NSMenu::alloc(mtm));
+    // The first item is the application menu, whatever it holds.
+    let app = menu_item(mtm, "Voi", None, "");
+    app.setSubmenu(Some(&NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!("Voi"))));
+    main.addItem(&app);
+
+    let edit = NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!("Edit"));
+    // No target: each goes to whatever has the keyboard. "Z" is ⇧⌘Z.
+    for (title, action, key) in [
+        ("Undo", sel!(undo:), "z"),
+        ("Redo", sel!(redo:), "Z"),
+        ("Cut", sel!(cut:), "x"),
+        ("Copy", sel!(copy:), "c"),
+        ("Paste", sel!(paste:), "v"),
+        ("Select All", sel!(selectAll:), "a"),
+    ] {
+        edit.addItem(&menu_item(mtm, title, Some(action), key));
+    }
+    let item = menu_item(mtm, "Edit", None, "");
+    item.setSubmenu(Some(&edit));
+    main.addItem(&item);
+    main
+}
+
 /// The menu-bar dot: a red circle, drawn rather than borrowed from SF Symbols.
 ///
 /// Not a template image. A template is recoloured to match the menu bar, which
@@ -759,6 +811,12 @@ pub fn main() {
         }
         std::process::exit(if fits { 0 } else { 1 });
     }
+    // `Voi --check-dictionary`: the dictionary copied out and pasted back,
+    // with nothing on screen and the clipboard untouched (settings.rs).
+    if args.first().map(String::as_str) == Some("--check-dictionary") {
+        let mtm = MainThreadMarker::new().expect("main thread");
+        std::process::exit(if settings::check_dictionary(mtm) { 0 } else { 1 });
+    }
     // `Voi --screenshots DIR`: every window and state drawn into PNGs, none
     // of them shown — the Mac half of the comparison with Windows.
     if args.first().map(String::as_str) == Some("--screenshots") {
@@ -789,6 +847,8 @@ pub fn main() {
     let app = NSApplication::sharedApplication(mtm);
     // Accessory: menu-bar presence, no Dock icon, no menu bar of its own.
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    // Never shown, but it is what ⌘C, ⌘V, ⌘X, ⌘A and ⌘Z go through.
+    app.setMainMenu(Some(&edit_menu(mtm)));
 
     let shared: Shared = Default::default();
     // What was chosen last time. Only the widget's own visibility lives here;

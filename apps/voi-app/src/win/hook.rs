@@ -15,7 +15,7 @@
 //! through [`voi_core::hotkey::Matcher`] — and hands anything slower to
 //! [`Events`], which another thread acts on.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Mutex, OnceLock};
 
@@ -24,10 +24,10 @@ use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, PostThreadMessageW, SetWindowsHookExW,
+    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, PostThreadMessageW, SetWindowsHookExW,
     TranslateMessage, UnhookWindowsHookEx, HC_ACTION, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL,
     WM_APP, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
@@ -49,6 +49,11 @@ pub const OURS: usize = 0x564F_4931; // "VOI1"
 static DICTATION: AtomicU32 = AtomicU32::new(0);
 /// Whether it is down, so its auto-repeats are not reported as presses.
 static DICTATION_DOWN: AtomicBool = AtomicBool::new(false);
+/// The Settings window while it is open, and how many times Ctrl+V has been
+/// pressed in it. egui pastes only from a clipboard of its own, so Settings
+/// reads Windows' clipboard itself when this count moves (settings.rs).
+static PASTE_WINDOW: AtomicIsize = AtomicIsize::new(0);
+static PASTES: AtomicU32 = AtomicU32::new(0);
 /// Asks the hook thread to press the mask key, after the hook has returned.
 const WM_MASK: u32 = WM_APP + 1;
 
@@ -109,6 +114,16 @@ pub fn capturing() -> bool {
 }
 
 /// Install the hook on a thread of its own. Returns the events it reports.
+/// Count Ctrl+V pressed in `hwnd` (Settings); zero for no window.
+pub fn watch_paste(hwnd: isize) {
+    PASTE_WINDOW.store(hwnd, Ordering::SeqCst);
+}
+
+/// How many times Ctrl+V has been pressed in the watched window.
+pub fn pastes() -> u32 {
+    PASTES.load(Ordering::SeqCst)
+}
+
 pub fn install() -> Receiver<Event> {
     let (tx, rx) = std::sync::mpsc::channel();
     let _ = EVENTS.set(tx);
@@ -157,6 +172,16 @@ unsafe extern "system" fn proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
     let fake_ctrl = info.vkCode as u16 == vk::LCONTROL && info.scanCode == 0x21D;
     if info.dwExtraInfo == OURS || fake_ctrl {
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
+    }
+
+    let window = PASTE_WINDOW.load(Ordering::Relaxed);
+    if down
+        && window != 0
+        && info.vkCode == b'V' as u32
+        && GetAsyncKeyState(VK_CONTROL as i32) < 0
+        && GetForegroundWindow() as isize == window
+    {
+        PASTES.fetch_add(1, Ordering::SeqCst);
     }
 
     let dictation = DICTATION.load(Ordering::Relaxed);

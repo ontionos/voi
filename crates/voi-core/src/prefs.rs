@@ -367,7 +367,7 @@ pub fn save(prefs: &Prefs) -> Result<()> {
 /// not separators.
 pub fn parse_list(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for item in text.split([',', '\n', ';']) {
+    for item in text.split([',', '\n', '\r', ';']) {
         let item = item.trim();
         if item.is_empty() || out.iter().any(|seen| seen == item) {
             continue;
@@ -380,6 +380,28 @@ pub fn parse_list(text: &str) -> Vec<String> {
 /// And back, for putting in a field.
 pub fn join_list(items: &[String]) -> String {
     items.join(", ")
+}
+
+/// `pasted` added to the end of `list`, as [`parse_list`] reads it, leaving
+/// out what is already there. Already there means written the same way, as
+/// [`parse_list`] has it: "GPT" and "gpt" can both be meant, and a list copied
+/// out and pasted back must come back whole.
+/// Returns how many were added and how many were left out as already there.
+///
+/// This is Settings ▸ Dictionary's "Paste list": the dictionary copied from
+/// another Voi (one line, commas between, as [`join_list`] writes it) or any
+/// list with commas, semicolons or line breaks between its words.
+pub fn merge_list(list: &mut Vec<String>, pasted: &str) -> (usize, usize) {
+    let (mut added, mut skipped) = (0, 0);
+    for item in parse_list(pasted) {
+        if list.contains(&item) {
+            skipped += 1;
+        } else {
+            list.push(item);
+            added += 1;
+        }
+    }
+    (added, skipped)
 }
 
 /// Turn what somebody typed into the two-letter code Soniox expects.
@@ -434,6 +456,26 @@ mod tests {
         assert_eq!(parsed, ["three.js", "grok", "playable ad"], "trimmed, split and deduped");
         assert_eq!(parse_list(&join_list(&parsed)), parsed, "and stable through a re-read");
         assert!(parse_list("  ,, \n ").is_empty(), "nothing typed is no terms");
+    }
+
+    /// The dictionary copied as one line, the way Voi Mobile takes it, and
+    /// pasted back, here or into another Voi.
+    #[test]
+    fn a_copied_dictionary_pastes_back_whole_and_only_once() {
+        let terms: Vec<String> = ["Soniox", "playable ad", "Gear Up", "Київ"].map(String::from).into();
+        let copied = join_list(&terms);
+        assert!(!copied.contains('\n'), "one line");
+        assert_eq!(parse_list(&copied), terms, "every word back, in order");
+
+        let mut empty = Vec::new();
+        assert_eq!(merge_list(&mut empty, &copied), (4, 0));
+        assert_eq!(empty, terms);
+
+        let mut have: Vec<String> = vec!["soniox".into(), "Voi".into(), "Gear Up".into()];
+        let pasted = "Soniox; playable ad\r\nGear Up\n\n, Voi ,Київ";
+        assert_eq!(merge_list(&mut have, pasted), (3, 2), "Voi and Gear Up already there");
+        assert_eq!(have, ["soniox", "Voi", "Gear Up", "Soniox", "playable ad", "Київ"], "case counts");
+        assert_eq!(merge_list(&mut have, "  ;, \r\n"), (0, 0), "nothing on the clipboard");
     }
 
     #[test]

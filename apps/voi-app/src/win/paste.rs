@@ -9,8 +9,10 @@
 //! clipboard there.)
 
 use windows_sys::Win32::Foundation::{GlobalFree, HANDLE};
-use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
-use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows_sys::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+};
+use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL,
 };
@@ -76,6 +78,34 @@ pub fn copy(text: &str) -> bool {
         }
     }
     false
+}
+
+/// The text on the clipboard, if it holds any. Retried as [`copy`] is.
+pub fn text() -> Option<String> {
+    for _ in 0..10 {
+        unsafe {
+            let owner = OWNER.load(std::sync::atomic::Ordering::SeqCst) as windows_sys::Win32::Foundation::HWND;
+            if OpenClipboard(owner) == 0 {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                continue;
+            }
+            let memory = GetClipboardData(UNICODE_TEXT);
+            let source = if memory.is_null() { std::ptr::null() } else { GlobalLock(memory) as *const u16 };
+            let text = if source.is_null() {
+                None
+            } else {
+                // Up to its terminating zero, and never past its memory.
+                let most = GlobalSize(memory) / 2;
+                let length = (0..most).take_while(|&i| *source.add(i) != 0).count();
+                let text = String::from_utf16_lossy(std::slice::from_raw_parts(source, length));
+                GlobalUnlock(memory);
+                Some(text)
+            };
+            CloseClipboard();
+            return text;
+        }
+    }
+    None
 }
 
 /// Ctrl+V, as though somebody had pressed it. Marked as Voi's own, so the

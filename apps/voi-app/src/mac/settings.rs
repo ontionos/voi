@@ -27,11 +27,12 @@
 use std::cell::{Cell, RefCell};
 
 use objc2::rc::Retained;
-use objc2::{msg_send, MainThreadOnly};
+use objc2::runtime::AnyObject;
+use objc2::{msg_send, sel, MainThreadOnly};
 use objc2_app_kit::{
     NSBackingStoreType, NSBox, NSBoxType, NSButton, NSButtonType, NSCellImagePosition, NSColor,
-    NSControlStateValueOff, NSControlStateValueOn, NSFont, NSFontWeightSemibold, NSImage,
-    NSLineBreakMode, NSPopUpButton, NSScrollView, NSSecureTextField, NSSlider, NSSwitch,
+    NSControlSize, NSControlStateValueOff, NSControlStateValueOn, NSFont, NSFontWeightSemibold, NSImage,
+    NSLineBreakMode, NSPasteboard, NSPasteboardTypeString, NSPopUpButton, NSScrollView, NSSecureTextField, NSSlider, NSSwitch,
     NSTabViewController, NSTabViewControllerTabStyle, NSTabViewItem, NSTextAlignment,
     NSTextField, NSTextView, NSTitlePosition, NSTokenField, NSView, NSViewController, NSWindow,
     NSWindowOrderingMode, NSWindowStyleMask, NSWindowToolbarStyle,
@@ -226,6 +227,9 @@ pub struct Settings {
     languages: Retained<NSTokenField>,
     context: Retained<NSTextView>,
     count: Retained<NSTextField>,
+    /// Dictionary ▸ Copy and Paste List.
+    copy: Retained<NSButton>,
+    paste: Retained<NSButton>,
     microphone: Retained<NSPopUpButton>,
     /// What each entry of `microphone` stands for: `None` is the system's
     /// default, the rest are names.
@@ -450,6 +454,7 @@ impl Settings {
             ]
         };
         context.setRichText(false);
+        context.setAllowsUndo(true);
         context.setDrawsBackground(false);
         context.setFont(Some(&NSFont::systemFontOfSize(13.0)));
         context.setTextContainerInset(NSSize::new(4.0, 6.0));
@@ -471,6 +476,29 @@ impl Settings {
             NSSize::new(256.0, 14.0),
         ));
         dictionary.add(&count);
+        // Under the box on the left, level with the count: the whole list out
+        // as one line, and a list from elsewhere in. Their target is the app,
+        // given in `set_target`.
+        let mut left = PAD;
+        let buttons = ["Copy", "Paste List"].map(|title| {
+            let button = unsafe {
+                NSButton::buttonWithTitle_target_action(&NSString::from_str(title), None, None, mtm)
+            };
+            button.setControlSize(NSControlSize::Small);
+            button.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+            button.sizeToFit();
+            let size = button.frame().size;
+            button.setFrame(NSRect::new(
+                NSPoint::new(left, box_bottom - 13.0 - size.height / 2.0),
+                size,
+            ));
+            left += size.width + 4.0;
+            dictionary.add(&button);
+            button
+        });
+        let [copy, paste] = buttons;
+        copy.setToolTip(Some(ns_string!("Every word, one line, commas between")));
+        paste.setToolTip(Some(ns_string!("Add the words on the clipboard; ones already here are skipped")));
         spare.push(("Dictionary", dictionary.y - FOOTER));
         status.push(dictionary.footer());
 
@@ -510,6 +538,8 @@ impl Settings {
             languages,
             context,
             count,
+            copy,
+            paste,
             microphone,
             microphones: RefCell::new(Vec::new()),
             mode,
@@ -532,6 +562,64 @@ impl Settings {
     /// putting the window on screen.
     pub fn spare(&self) -> &[(&'static str, f64)] {
         &self.spare
+    }
+
+    /// Where the dictionary's Copy and Paste List send their clicks: the app,
+    /// which hands them back to [`Settings::copy_dictionary`] and
+    /// [`Settings::paste_list`]. AppKit does not retain a target; the app
+    /// outlives this window.
+    pub fn set_target(&self, target: &AnyObject) {
+        unsafe {
+            self.copy.setTarget(Some(target));
+            self.copy.setAction(Some(sel!(copyDictionary:)));
+            self.paste.setTarget(Some(target));
+            self.paste.setAction(Some(sel!(pasteDictionary:)));
+        }
+    }
+
+    /// The whole dictionary on `board` as one line, commas between: what Voi
+    /// Mobile takes, and what Paste List takes back. Returns how many words.
+    pub fn copy_dictionary(&self, board: &NSPasteboard) -> usize {
+        let terms = prefs::parse_list(&self.context.string().to_string());
+        board.clearContents();
+        let line = NSString::from_str(&prefs::join_list(&terms));
+        if board.setString_forType(&line, unsafe { NSPasteboardTypeString }) {
+            self.report(&format!("Copied {} as one line.", terms_word(terms.len())));
+        } else {
+            self.report("The clipboard would not take the dictionary.");
+        }
+        terms.len()
+    }
+
+    /// The words on `board` added to the end of the dictionary — commas,
+    /// semicolons or line breaks between them — skipping any already in it,
+    /// and saved at once. Returns how many were added and how many skipped.
+    pub fn paste_list(&self, board: &NSPasteboard) -> (usize, usize) {
+        let pasted = board
+            .stringForType(unsafe { NSPasteboardTypeString })
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+        let mut terms = prefs::parse_list(&self.context.string().to_string());
+        let (added, skipped) = prefs::merge_list(&mut terms, &pasted);
+        if added > 0 {
+            self.context.setString(&NSString::from_str(&prefs::join_list(&terms)));
+            self.tidy();
+            // Saved now rather than at the next poll, so this receipt is not
+            // overwritten by that one — unless saving said something else.
+            if let Some(said) = self.autosave() {
+                if self.last.borrow().as_ref() != Some(&self.snapshot()) {
+                    self.report(&said);
+                    return (added, skipped);
+                }
+            }
+        }
+        self.report(&match (added, skipped) {
+            (0, 0) => "No words on the clipboard.".to_string(),
+            (0, _) => format!("Nothing new: {} already here.", terms_word(skipped)),
+            (_, 0) => format!("Added {}.", terms_word(added)),
+            _ => format!("Added {}; {} already here.", terms_word(added), skipped),
+        });
+        (added, skipped)
     }
 
     /// Show the window, filled in with whatever is stored.
@@ -836,3 +924,105 @@ impl Settings {
     }
 }
 
+
+/// "1 term", "50 terms".
+fn terms_word(n: usize) -> String {
+    format!("{n} term{}", if n == 1 { "" } else { "s" })
+}
+
+/// `Voi --check-dictionary`: the dictionary's way out and back in, on the
+/// saved dictionary, with nothing on screen, the clipboard left alone and
+/// nothing written. Prints counts only, never the words.
+///
+/// Copy puts it on a private pasteboard; a plain-text editor (an NSTextView
+/// that is never shown) pastes it, and that text, split the way Voi Mobile
+/// splits it, must be the saved list. ⌘C is checked the same way: the Edit
+/// menu's Copy sends `copy:`, which writes the selection like this. Paste
+/// List into an empty dictionary must give the list back, and a second time
+/// must add nothing.
+pub fn check_dictionary(mtm: MainThreadMarker) -> bool {
+    let saved = prefs::load().terms;
+    let mut ok = true;
+    let mut check = |what: &str, good: bool| {
+        println!("{} {what}", if good { "ok  " } else { "FAIL" });
+        ok &= good;
+    };
+    println!("{} saved", terms_word(saved.len()));
+
+    let settings = Settings::new(mtm);
+    settings.context.setString(&NSString::from_str(&prefs::join_list(&saved)));
+
+    // Copy, then pasted into a plain-text editor.
+    let board = NSPasteboard::pasteboardWithUniqueName();
+    let copied = settings.copy_dictionary(&board);
+    check(&format!("Copy took {}", terms_word(copied)), copied == saved.len());
+    let editor: Retained<NSTextView> = unsafe {
+        msg_send![NSTextView::alloc(mtm), initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(400.0, 400.0))]
+    };
+    editor.setRichText(false);
+    check("the editor took the paste", editor.readSelectionFromPasteboard(&board));
+    let text = editor.string().to_string();
+    check("one line", !text.contains(['\n', '\r']));
+    let split: Vec<String> = text
+        .split([',', ';', '\n', '\r'])
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(String::from)
+        .collect();
+    check(
+        &format!("split as Voi Mobile does: {}, same as saved", terms_word(split.len())),
+        split == saved,
+    );
+
+    // ⌘C: the Edit menu has it, and the selection copies whole.
+    let menu = crate::mac::edit_menu(mtm);
+    let routed = menu.itemArray().iter().filter_map(|item| item.submenu()).any(|edit| {
+        edit.itemArray().iter().any(|item| {
+            item.action() == Some(sel!(copy:)) && item.keyEquivalent().to_string() == "c"
+        })
+    });
+    check("the Edit menu sends ⌘C to the text as copy:", routed);
+    unsafe { settings.context.selectAll(None) };
+    let selection = NSPasteboard::pasteboardWithUniqueName();
+    // What `copy:` does: the selection, in the types the text view writes.
+    let types = settings.context.writablePasteboardTypes();
+    let wrote = settings.context.writeSelectionToPasteboard_types(&selection, &types);
+    let selected = selection
+        .stringForType(unsafe { NSPasteboardTypeString })
+        .map(|s| prefs::parse_list(&s.to_string()))
+        .unwrap_or_default();
+    check("⌘C on the whole list copies every word", wrote && selected == saved);
+    if let Some(first) = saved.first() {
+        let length = first.encode_utf16().count();
+        settings.context.setSelectedRange(objc2_foundation::NSRange::new(0, length));
+        let part = NSPasteboard::pasteboardWithUniqueName();
+        settings.context.writeSelectionToPasteboard_types(&part, &types);
+        let got = part.stringForType(unsafe { NSPasteboardTypeString }).map(|s| s.to_string());
+        check("⌘C on one word copies that word", got.as_deref() == Some(first.as_str()));
+    }
+
+    // Paste List, into an empty dictionary and then again.
+    settings.context.setString(ns_string!(""));
+    let first = settings.paste_list(&board);
+    let back = prefs::parse_list(&settings.context.string().to_string());
+    check(&format!("Paste List added {}", terms_word(first.0)), first == (saved.len(), 0) && back == saved);
+    let again = settings.paste_list(&board);
+    check("Paste List again added nothing", again == (0, saved.len()));
+    check("nothing saved", prefs::load().terms == saved);
+
+    // The two buttons sit between the box and the footer, clear of the count.
+    let (copy, paste, count) = (settings.copy.frame(), settings.paste.frame(), settings.count.frame());
+    let box_bottom = FOOTER + 26.0;
+    let apart = |a: NSRect, b: NSRect| {
+        a.origin.x + a.size.width <= b.origin.x || b.origin.x + b.size.width <= a.origin.x
+    };
+    let fits = |r: NSRect| r.origin.y >= FOOTER - 4.0 && r.origin.y + r.size.height <= box_bottom + 4.0;
+    check(
+        &format!(
+            "Copy {:.0}×{:.0} and Paste List {:.0}×{:.0} under the box, clear of the count",
+            copy.size.width, copy.size.height, paste.size.width, paste.size.height
+        ),
+        fits(copy) && fits(paste) && apart(copy, paste) && apart(paste, count) && copy.origin.x >= PAD - 6.0,
+    );
+    ok
+}

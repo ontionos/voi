@@ -66,6 +66,11 @@ pub struct Voice {
     aimed_home: bool,
     confirmed: Option<(Instant, Duration)>,
     sounds: bool,
+    /// The OpenRouter key and instructions when this dictation is to be
+    /// polished before it is pasted, as the settings said when it started.
+    polish: Option<(String, String)>,
+    /// A finished dictation out being polished; pasted when it comes back.
+    polishing: Option<voi_core::polish::Pending>,
     over: bool,
     hover: f32,
     button: bool,
@@ -106,6 +111,8 @@ impl Voice {
             aimed_home: false,
             confirmed: None,
             sounds: false,
+            polish: None,
+            polishing: None,
             over: false,
             hover: 0.0,
             button: false,
@@ -141,6 +148,11 @@ impl Voice {
         if self.session.is_some() {
             return;
         }
+        // Talking again before the last one came back from polishing: that
+        // one goes out as it was heard, first.
+        if let Some(pending) = self.polishing.take() {
+            self.deliver(pending.raw().to_string());
+        }
         self.settled.clear();
         self.tail.clear();
         self.note = None;
@@ -154,6 +166,7 @@ impl Voice {
         self.released = None;
         self.confirmed = None;
         self.sounds = prefs.sounds;
+        self.polish = polish_for(prefs);
         self.session = Some(Dictation::start(
             api_key,
             prefs.languages.clone(),
@@ -190,11 +203,13 @@ impl Voice {
 
     /// Letting go with the pointer on the glass throws it away.
     pub fn hovered(&self) -> bool {
-        self.session.is_some() && self.over
+        (self.session.is_some() || self.polishing.is_some()) && self.over
     }
 
     pub fn cancel(&mut self) {
-        if self.session.take().is_none() {
+        // Polishing is still before the paste, so it can be thrown away too.
+        let polishing = self.polishing.take().is_some();
+        if self.session.take().is_none() && !polishing {
             return;
         }
         self.finishing = None;
@@ -291,6 +306,12 @@ impl Voice {
                 self.complete(text);
             }
         }
+        if let Some(pending) = &mut self.polishing {
+            if let Some(text) = pending.poll() {
+                self.polishing = None;
+                self.deliver(text);
+            }
+        }
         if let Some((since, stay)) = self.confirmed {
             if since.elapsed() >= stay {
                 self.confirmed = None;
@@ -341,7 +362,7 @@ impl Voice {
             let done = at.elapsed().as_secs_f32() / PARTING.as_secs_f32();
             (1.0 - done).clamp(0.0, 1.0).powf(1.6)
         });
-        let wanted = if self.over && self.session.is_some() { 1.0 } else { 0.0 };
+        let wanted = if self.hovered() { 1.0 } else { 0.0 };
         let step = DT / 0.10;
         self.hover += (wanted - self.hover).clamp(-step, step);
         let target = if self.listening { self.meter_target } else { parting };
@@ -413,10 +434,20 @@ impl Voice {
         }
     }
 
+    /// The text is final: polish it if that is on, and paste it.
     fn complete(&mut self, text: String) {
         self.session = None;
         self.finishing = None;
         self.listening = false;
+        if let Some((key, system)) = self.polish.clone().filter(|_| !text.trim().is_empty()) {
+            let runtime = crate::engine::runtime().handle();
+            self.polishing = Some(voi_core::polish::Pending::start(runtime, key, system, text));
+            return;
+        }
+        self.deliver(text);
+    }
+
+    fn deliver(&mut self, text: String) {
         let (note, stay) = if text.trim().is_empty() {
             (String::new(), DELIVERED)
         } else {
@@ -530,9 +561,10 @@ impl Voice {
         // The words, hanging from the bottom of their box.
         let shown = self.note.clone().unwrap_or_else(|| format!("{}{}", self.settled, self.tail));
         if !shown.trim().is_empty() {
-            let job = match &self.note {
-                Some(note) => styled(note, open * window_alpha, 1.0),
-                None => self.revealed(open * window_alpha),
+            let job = match (&self.note, &self.polishing) {
+                (Some(note), _) => styled(note, open * window_alpha, 1.0),
+                (None, Some(pending)) => shimmering(&shown, pending.since(), open * window_alpha),
+                (None, None) => self.revealed(open * window_alpha),
             };
             let width = GLASS.x - 2.0 * MARGIN;
             let bottom = glass.bottom() - (METER_H + 6.0);
@@ -599,10 +631,33 @@ impl Voice {
 /// settled.
 fn append(job: &mut egui::text::LayoutJob, text: &str, alpha: f32, certain: f32) {
     let mix = |unsure: f32, sure: f32| unsure + (sure - unsure) * certain;
-    let color = rgba(mix(0.62, 0.96), mix(0.66, 0.97), mix(0.72, 0.99), alpha);
+    let color = rgba(mix(0.88, 0.96), mix(0.89, 0.97), mix(0.92, 0.99), alpha);
     let mut format = egui::TextFormat::simple(FontId::monospace(TEXT_SIZE * draw::MONO_SCALE), color);
     format.line_height = Some(LINE);
     job.append(text, 0.0, format);
+}
+
+/// The finished text while it is being polished, a wave retyping it, as on
+/// the Mac (see [`crate::state::polish_glyph`]).
+fn shimmering(text: &str, since: Instant, alpha: f32) -> egui::text::LayoutJob {
+    let t = since.elapsed().as_secs_f64();
+    let n = text.chars().count();
+    let mut runs: Vec<(String, bool)> = Vec::new();
+    for (i, ch) in text.chars().enumerate() {
+        let (shown, retyped) = match crate::state::polish_glyph(ch, i, n, t) {
+            Some(g) => (g, true),
+            None => (ch, false),
+        };
+        match runs.last_mut() {
+            Some((run, was)) if *was == retyped => run.push(shown),
+            _ => runs.push((shown.to_string(), retyped)),
+        }
+    }
+    let mut job = egui::text::LayoutJob::default();
+    for (run, retyped) in runs {
+        append(&mut job, &run, alpha, if retyped { 0.0 } else { 1.0 });
+    }
+    job
 }
 
 fn styled(text: &str, alpha: f32, certain: f32) -> egui::text::LayoutJob {
@@ -628,4 +683,18 @@ mod tests {
         assert_eq!((room / LINE).floor(), 3.0);
         assert_eq!(window_size(), Vec2::new(478.0, 203.0));
     }
+}
+
+/// The key and instructions to polish with, when polishing is on and there is
+/// a key to do it with (as on the Mac, mac/voice.rs).
+fn polish_for(prefs: &Prefs) -> Option<(String, String)> {
+    if !prefs.polish {
+        return None;
+    }
+    let Some(key) = voi_core::polish::find_key() else {
+        tracing::warn!("polish is on but there is no OpenRouter key; pasting as heard");
+        return None;
+    };
+    let prompt = voi_core::polish::prompt_of(prefs);
+    Some((key, voi_core::polish::system_message(prompt, &prefs.terms)))
 }

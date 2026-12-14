@@ -68,11 +68,12 @@ fn hairline() -> Color32 {
     rgba(1.0, 1.0, 1.0, 0.11)
 }
 
-const TABS: [(&str, &str, &str); 4] = [
+const TABS: [(&str, &str, &str); 5] = [
     ("General", "\u{E713}", "icons"),
     ("Audio", "\u{E720}", "icons"),
     ("Dictation", "\u{2318}", "symbol"),
     ("Dictionary", "\u{E82D}", "icons"),
+    ("Polish", "\u{E70F}", "icons"),
 ];
 
 /// The Mac's dictation keys as Windows has them: the same keys, in the same
@@ -101,6 +102,14 @@ pub struct Settings {
     key: String,
     key_seen: Option<String>,
     key_focused: bool,
+    /// Polish ▸ the OpenRouter key, handled like the Soniox one, and the
+    /// instructions as the box shows them.
+    polish_key: String,
+    polish_key_seen: Option<String>,
+    polish_key_focused: bool,
+    /// OpenRouter's answer about a key just saved, still to be said.
+    polish_key_check: Option<tokio::sync::oneshot::Receiver<anyhow::Result<()>>>,
+    polish_prompt: String,
     login: login::Status,
     microphones: (Vec<String>, Option<String>),
     /// The footer's message: it stays until the next one, as on the Mac.
@@ -130,6 +139,7 @@ pub struct Outcome {
 impl Settings {
     pub fn new(prefs: &Prefs) -> Self {
         let key = voi_core::find_api_key().ok();
+        let polish_key = voi_core::polish::find_key();
         let path = prefs::path().map(|p| p.display().to_string()).unwrap_or_default();
         Self {
             tab: 0,
@@ -140,6 +150,11 @@ impl Settings {
             key: key.clone().unwrap_or_default(),
             key_seen: key,
             key_focused: false,
+            polish_key: polish_key.clone().unwrap_or_default(),
+            polish_key_seen: polish_key,
+            polish_key_focused: false,
+            polish_key_check: None,
+            polish_prompt: voi_core::polish::prompt_of(prefs).to_string(),
             login: login::status(),
             microphones: voi_audio::inputs(),
             // On the Mac the footer opens on the settings file's path, or the
@@ -239,7 +254,8 @@ impl Settings {
             0 => self.general(&mut page),
             1 => self.audio(&mut page),
             2 => self.dictation(&mut page),
-            _ => self.dictionary(&mut page),
+            3 => self.dictionary(&mut page),
+            _ => self.polish(&mut page),
         }
         self.footer(page.ui, content);
         clipboard_out(page.ui.ctx());
@@ -509,6 +525,51 @@ impl Settings {
         }
     }
 
+    /// The Mac's Polish tab: the switch, the OpenRouter key, and the
+    /// instructions with a Reset under them.
+    fn polish(&mut self, page: &mut Page) {
+        page.header("Polish");
+        page.begin_group();
+        let mid = page.row("Polish before pasting", ROW, true);
+        let at = page.right(Vec2::new(52.0, 22.0), mid);
+        switch(page.ui, at, &mut self.draft.polish, "polish");
+        let mid = page.row("OpenRouter key", ROW, false);
+        let field = page.right(Vec2::new(FIELD, 22.0), mid);
+        let resp = text_field(page.ui, field, &mut self.polish_key, "Paste your key", true);
+        self.polish_key_focused = resp.has_focus();
+        page.end_group();
+        page.hint("Takes out fillers and false starts and sets out lists, in about half a second. Only providers that keep nothing; if it fails, it is pasted as heard. Key at openrouter.ai/keys.");
+        page.header("Instructions");
+        let top = page.y;
+        let bottom = HEIGHT - (FOOTER + 26.0);
+        let group = Rect::from_min_max(page.at(PAD, top), page.at(PAD + GROUP, bottom));
+        group_box(page.ui, group);
+        let inner = group.shrink(6.0);
+        let mut child = page.ui.new_child(egui::UiBuilder::new().max_rect(inner));
+        egui::ScrollArea::vertical().id_salt("polish-prompt").auto_shrink([false, false]).scroll_source(egui::scroll_area::ScrollSource::SCROLL_BAR | egui::scroll_area::ScrollSource::MOUSE_WHEEL).show(&mut child, |ui| {
+            let edit = egui::TextEdit::multiline(&mut self.polish_prompt)
+                .frame(egui::Frame::NONE)
+                .font(FontId::proportional(12.0))
+                .text_color(text())
+                .margin(egui::Margin::symmetric(4, 6))
+                .desired_width(f32::INFINITY)
+                .desired_rows(16);
+            if ui.add(edit).changed() {
+                self.draft.polish_prompt = voi_core::polish::own_prompt(&self.polish_prompt);
+            }
+        });
+        // Back to Voi's own instructions; only there when they differ.
+        if self.draft.polish_prompt.is_some() {
+            let y = bottom + 6.0;
+            let width = page.ui.painter().layout_no_wrap("Reset".into(), FontId::proportional(11.0), text()).size().x + 20.0;
+            let rect = Rect::from_min_size(page.at(PAD, y + 7.0 - 10.0), Vec2::new(width, 20.0));
+            if small_button(page.ui, rect, "Reset", "polish-reset") {
+                self.polish_prompt = voi_core::polish::DEFAULT_PROMPT.to_string();
+                self.draft.polish_prompt = None;
+            }
+        }
+    }
+
     /// The whole dictionary on the clipboard as one line, commas between:
     /// what Voi Mobile takes, and what Paste List takes back.
     fn copy_dictionary(&mut self) {
@@ -601,6 +662,29 @@ impl Settings {
                 return None;
             }
         }
+        if let Some(result) = self.polish_key_check.as_mut().and_then(|rx| rx.try_recv().ok()) {
+            self.polish_key_check = None;
+            self.status = voi_core::polish::key_verdict(&result);
+        }
+        if !self.polish_key_focused {
+            let typed = self.polish_key.trim().to_string();
+            if !typed.is_empty() && Some(&typed) != self.polish_key_seen.as_ref() {
+                match voi_core::polish::save_key(&typed) {
+                    Ok(key) => {
+                        self.polish_key = key.clone();
+                        self.polish_key_seen = Some(key.clone());
+                        let (tx, rx) = tokio::sync::oneshot::channel();
+                        crate::engine::runtime().spawn(async move {
+                            let _ = tx.send(voi_core::polish::check_key(&key).await);
+                        });
+                        self.polish_key_check = Some(rx);
+                        self.status = "OpenRouter key saved; checking it…".into();
+                    }
+                    Err(e) => self.status = format!("Could not save the OpenRouter key: {e}"),
+                }
+                return None;
+            }
+        }
         if self.draft == self.last {
             return None;
         }
@@ -638,11 +722,16 @@ fn confirmation(p: &Prefs) -> String {
     let mic = p.microphone.clone().unwrap_or_else(|| "default microphone".into());
     let placement = if p.dictation_follow_pointer { "beside the pointer".to_string() } else { p.dictation_spot.label().to_lowercase() };
     format!(
-        "Saved: {languages}, {n} term{}, {mic}, {} {placement}, {:.0}pt in, sound {}.",
+        "Saved: {languages}, {n} term{}, {mic}, {} {placement}, {:.0}pt in, sound {}, polish {}.",
         if n == 1 { "" } else { "s" },
         key_label(p.dictation_key),
         p.dictation_margin,
-        if p.sounds { "on" } else { "off" }
+        if p.sounds { "on" } else { "off" },
+        match (p.polish, p.polish_prompt.is_some()) {
+            (false, _) => "off",
+            (true, false) => "on",
+            (true, true) => "on, own instructions",
+        }
     )
 }
 

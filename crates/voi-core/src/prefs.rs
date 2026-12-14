@@ -282,6 +282,15 @@ pub struct Prefs {
     /// from its menu and its overlay.
     #[serde(deserialize_with = "lenient_hotkey")]
     pub record_hotkey: Option<crate::hotkey::Hotkey>,
+    /// Whether a dictation goes through a language model before it is pasted,
+    /// to take out fillers and false starts and set out lists — see
+    /// [`crate::polish`]. Off unless switched on: it sends the text to one
+    /// more service.
+    pub polish: bool,
+    /// The user's own instructions for that; `None` uses
+    /// [`crate::polish::DEFAULT_PROMPT`], so an improved default reaches
+    /// everyone who never changed it.
+    pub polish_prompt: Option<String>,
 }
 
 /// The default distance from the edge: clear of it, without being adrift in the
@@ -303,6 +312,8 @@ impl Default for Prefs {
             microphone: None,
             // The Mac has no key for recording, so none until one is chosen.
             record_hotkey: None,
+            polish: false,
+            polish_prompt: None,
         }
     }
 }
@@ -659,6 +670,8 @@ mod tests {
             sounds: false,
             microphone: Some("MacBook Pro Microphone".into()),
             record_hotkey: Some("Ctrl+Shift+F23".parse().unwrap()),
+            polish: true,
+            polish_prompt: Some("Keep it short.".into()),
         };
         let text = serde_json::to_string_pretty(&prefs).unwrap();
         assert_eq!(serde_json::from_str::<Prefs>(&text).unwrap(), prefs);

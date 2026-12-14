@@ -142,8 +142,8 @@ it.
 
 From the menu bar: start and stop, transcribe a file, settings, permissions.
 
-Settings has four tabs — General (key, languages, launch at login), Audio,
-Dictation and Dictionary. Audio is where to pick the microphone: the system's default unless
+Settings has five tabs — General (key, languages, launch at login), Audio,
+Dictation, Dictionary and Polish. Audio is where to pick the microphone: the system's default unless
 you choose another. With AirPods, choose the MacBook's own: opening the AirPods'
 microphone switches them from music to headset mode and interrupts whatever is
 playing.
@@ -151,6 +151,17 @@ playing.
 Dictionary's **Copy** puts every word on the clipboard as one line, commas between —
 what Voi Mobile takes. **Paste List** adds the words on the clipboard (commas,
 semicolons or line breaks between them) and skips the ones already there.
+
+**Polish** (off unless you switch it on) sends a finished dictation through a
+fast language model before it is pasted: fillers and false starts out, the
+corrected half of a self-correction kept, spoken lists written as lists, every
+word still yours and in the language you said it in. It needs your own
+[OpenRouter](https://openrouter.ai/keys) key and runs `gpt-oss-120b` on
+Cerebras (Groq if Cerebras is down) — about half a second — and only through
+providers that keep nothing (`zdr`, `data_collection: deny`). If it fails or
+takes longer than three seconds, the dictation is pasted as heard. The
+instructions it follows are in the tab, yours to rewrite; Reset brings Voi's
+back.
 
 Launch at login is kept by macOS, not by Voi: it is the same switch as System
 Settings ▸ General ▸ Login Items, and works for the installed `/Applications/Voi.app`

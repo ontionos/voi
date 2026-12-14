@@ -69,6 +69,10 @@ pub fn known_keys() -> Vec<String> {
     if let Ok(k) = voi_core::find_api_key() {
         keys.push(k);
     }
+    // The OpenRouter key for polishing dictation lives in the same file.
+    if let Some(k) = voi_core::polish::find_key() {
+        keys.push(k);
+    }
     keys.retain(|k| k.len() >= 16);
     keys.sort();
     keys.dedup();

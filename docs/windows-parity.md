@@ -545,6 +545,21 @@ Details are in §6.
 - Field: `Prefs.terms: Vec<String>`, default empty (P:305). Shown as `join_list`, i.e. `", "`-separated on a single line; stored as `parse_list(text)`.
 - Count text (S:658-663): **`"{n} term{s} · {used} of about 10000 characters"`**. `s` is empty when n == 1. `used` = Σ(characters of each term + 2). `MAX_CONTEXT_CHARS = 10_000` (P:15) is printed without a thousands separator. It updates on every poll, about every 0.5 s.
 
+### Tab 5: Polish (`wand.and.stars`; Windows: Segoe `E70F`)
+
+| Top-down y | Element |
+|---|---|
+| 20–37 | Header **"Polish"** |
+| group | Row **"Polish before pasting"**: `NSSwitch` → `Prefs.polish` (default **off**). Row **"OpenRouter key"**: secure field, placeholder "Paste your key", saved like the Soniox key once the cursor leaves it, as `OPENROUTER_API_KEY=` in `config.env` beside `SONIOX_API_KEY=` (`polish::save_key`); footer "OpenRouter key saved." |
+| hint | "Takes out fillers and false starts and sets out lists, in about half a second. Only providers that keep nothing; if it fails, it is pasted as heard. Key at openrouter.ai/keys." |
+| — | Header **"Instructions"**, then a group box down to `FOOTER + 26` holding a plain-text view, **12 pt**, straight quotes and dashes kept. Shows `polish::prompt_of(prefs)`. Stored as `Prefs.polish_prompt = polish::own_prompt(text)`: `None` for the built-in text or an empty box. |
+| under the box | Small **Reset** button, left, only while the text is the user's own; puts `polish::DEFAULT_PROMPT` back. |
+| — | Spare 20 pt |
+
+- Dictation: when the stream is done and polishing is on with a key, the window stays up with what was heard while `polish::Pending` runs (pointer on the glass still cancels); its text is pasted when it comes back, or the raw text on any failure or after `polish::TIMEOUT` (3 s). A new dictation started meanwhile pastes the pending one raw first.
+- Receipt gains `", polish off|on|on, own instructions"`.
+- `Voi --check-polish` (Mac): the tab's controls round-trip, Reset, a broken key pasting as heard, a working key polishing a made-up phrase; nothing saved.
+
 ### Footer, the same on every tab (S:176-201)
 - **Status label**: wrapping label, 11 pt, `secondaryLabelColor`, not selectable, **max 2 lines**, truncates at the tail. AppKit frame (24, 10, `GROUP-190` = **330**, `FOOTER-16` = **28**), i.e. top-down x 24, top 462–490.
 - **Build label**: 10 pt, `tertiaryLabelColor`, right-aligned. AppKit (`PAD+GROUP-180` = **360**, 10, **176×14**), i.e. top-down x 360–536, top 476–490. Text is `version_line()`.
@@ -648,7 +663,7 @@ Details are in §6.
 ## 7. Every user-visible string in settings.rs and spotgrid.rs
 
 settings.rs:
-- Tab names: `General`, `Audio`, `Dictation`, `Dictionary`
+- Tab names: `General`, `Audio`, `Dictation`, `Dictionary`, `Polish`
 - Group headers: `Soniox`, `Startup`, `Input`, `Shortcut`, `Window`, `Words to expect`
 - Row labels: `API key`, `Languages`, `Launch at login`, `Microphone`, `Start and stop sounds`, `Key`, `Mode`, `Follow pointer`, `Position on screen`, `Distance from the edge`
 - Placeholder: `Paste your key`

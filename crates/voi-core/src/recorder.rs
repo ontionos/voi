@@ -736,12 +736,19 @@ pub fn api_key_path() -> Result<PathBuf> {
 /// Kept outside the bundle so it survives a reinstall, and so the app can be
 /// handed to someone else without carrying your key inside it.
 pub fn save_api_key(key: &str) -> Result<()> {
+    save_config_value("SONIOX_API_KEY", key)
+}
+
+/// Set one `NAME=value` line of `config.env`, keeping every other line as it
+/// was: the file holds more than one key, and saving one must not lose another.
+pub(crate) fn save_config_value(name: &str, value: &str) -> Result<()> {
     let path = api_key_path()?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(&path, format!("SONIOX_API_KEY={}\n", key.trim()))
-        .with_context(|| format!("failed to write {}", path.display()))?;
+    let old = std::fs::read_to_string(&path).unwrap_or_default();
+    let text = with_config_value(&old, name, value);
+    std::fs::write(&path, text).with_context(|| format!("failed to write {}", path.display()))?;
 
     #[cfg(unix)]
     {
@@ -751,6 +758,28 @@ pub fn save_api_key(key: &str) -> Result<()> {
     #[cfg(windows)]
     crate::acl::owner_only(&path)?;
     Ok(())
+}
+
+/// `old` with `name`'s line replaced, or added at the end.
+fn with_config_value(old: &str, name: &str, value: &str) -> String {
+    let prefix = format!("{name}=");
+    let line = format!("{name}={}", value.trim());
+    let mut lines: Vec<String> = Vec::new();
+    let mut placed = false;
+    for existing in old.lines() {
+        if existing.trim_start_matches('\u{feff}').trim().starts_with(&prefix) {
+            if !placed {
+                lines.push(line.clone());
+                placed = true;
+            }
+        } else {
+            lines.push(existing.to_string());
+        }
+    }
+    if !placed {
+        lines.push(line);
+    }
+    lines.join("\n") + "\n"
 }
 
 /// Where the overlay was last left, so it comes back there.
@@ -776,9 +805,20 @@ pub fn load_overlay_position() -> Option<(f64, f64)> {
 /// Locate the Soniox key: environment first, then the installed app's config,
 /// then a `.env` in the working directory for development.
 pub fn find_api_key() -> Result<String> {
-    if let Ok(k) = std::env::var("SONIOX_API_KEY") {
+    config_value("SONIOX_API_KEY").ok_or_else(|| {
+        anyhow::anyhow!(
+            "no Soniox API key — paste it into Settings, set SONIOX_API_KEY, or write it to {}",
+            api_key_path().map(|p| p.display().to_string()).unwrap_or_else(|_| "config.env".into())
+        )
+    })
+}
+
+/// A `NAME=value` setting: the environment first, then the installed app's
+/// `config.env`, then a `.env` in the working directory for development.
+pub(crate) fn config_value(name: &str) -> Option<String> {
+    if let Ok(k) = std::env::var(name) {
         if !k.trim().is_empty() {
-            return Ok(k.trim().to_string());
+            return Some(k.trim().to_string());
         }
     }
 
@@ -788,23 +828,20 @@ pub fn find_api_key() -> Result<String> {
     }
     candidates.push(PathBuf::from(".env"));
 
+    let prefix = format!("{name}=");
     for path in candidates {
         let Ok(text) = std::fs::read_to_string(&path) else { continue };
         for line in text.lines() {
             let line = line.trim_start_matches('\u{feff}');
-            if let Some(v) = line.trim().strip_prefix("SONIOX_API_KEY=") {
+            if let Some(v) = line.trim().strip_prefix(&prefix) {
                 let v = v.trim().trim_matches('"');
                 if !v.is_empty() {
-                    return Ok(v.to_string());
+                    return Some(v.to_string());
                 }
             }
         }
     }
-
-    anyhow::bail!(
-        "no Soniox API key — paste it into Settings, set SONIOX_API_KEY, or write it to {}",
-        api_key_path().map(|p| p.display().to_string()).unwrap_or_else(|_| "config.env".into())
-    )
+    None
 }
 
 /// Transcribe a recorded file into a session, the same shape as a live one.
@@ -951,7 +988,16 @@ fn natural_key(path: &std::path::Path) -> Vec<(String, u64)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{interleaved, loudness};
+    use super::{interleaved, loudness, with_config_value};
+
+    #[test]
+    fn saving_one_key_keeps_the_other() {
+        let both = with_config_value("SONIOX_API_KEY=abc\n", "OPENROUTER_API_KEY", " sk-1 ");
+        assert_eq!(both, "SONIOX_API_KEY=abc\nOPENROUTER_API_KEY=sk-1\n");
+        let changed = with_config_value(&both, "SONIOX_API_KEY", "def");
+        assert_eq!(changed, "SONIOX_API_KEY=def\nOPENROUTER_API_KEY=sk-1\n");
+        assert_eq!(with_config_value("", "SONIOX_API_KEY", "x"), "SONIOX_API_KEY=x\n");
+    }
     use crate::{Segment, SegmentBuilder};
     use voi_audio::Origin;
     use voi_soniox::Token;

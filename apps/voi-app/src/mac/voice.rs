@@ -115,6 +115,9 @@ struct VoiceState {
     listening: bool,
     /// How far the cancel veil has come up, 0 to 1.
     hover: f64,
+    /// When the finished text went off to be polished; the words shimmer
+    /// until it comes back.
+    polishing: Option<Instant>,
 }
 
 type VoiceShared = Arc<Mutex<VoiceState>>;
@@ -150,7 +153,7 @@ impl VoiceView {
     }
 
     fn paint(&self) {
-        let (wave, settled, tail, note, open, offset, listening, born, settled_at, hover) = {
+        let (wave, settled, tail, note, open, offset, listening, born, settled_at, hover, polishing) = {
             let s = self.ivars().shared.lock().unwrap();
             (
                 s.meter.wave(),
@@ -163,6 +166,7 @@ impl VoiceView {
                 s.born.clone(),
                 s.settled_at.clone(),
                 s.hover,
+                s.polishing,
             )
         };
         if open <= 0.01 {
@@ -191,9 +195,10 @@ impl VoiceView {
         // can change.
         let shown = note.clone().unwrap_or_else(|| format!("{settled}{tail}"));
         if !shown.trim().is_empty() {
-            let body = match &note {
-                Some(note) => styled(note, open, 1.0),
-                None => revealed(&settled, &tail, &born, &settled_at, open),
+            let body = match (&note, polishing) {
+                (Some(note), _) => styled(note, open, 1.0),
+                (None, Some(since)) => shimmering(&shown, since, open),
+                (None, None) => revealed(&settled, &tail, &born, &settled_at, open),
             };
             let width = glass.size.width - 2.0 * MARGIN;
             let bottom = glass.origin.y + METER_H + 6.0;
@@ -395,14 +400,40 @@ fn revealed(
     Retained::into_super(out)
 }
 
+/// The finished text while it is being polished, a wave retyping it (see
+/// [`crate::state::polish_glyph`]): letters under the wave in the grey of
+/// words that may still change, the rest white.
+fn shimmering(text: &str, since: Instant, alpha: f64) -> Retained<NSAttributedString> {
+    let t = since.elapsed().as_secs_f64();
+    let n = text.chars().count();
+    let mut runs: Vec<(String, bool)> = Vec::new();
+    for (i, ch) in text.chars().enumerate() {
+        let (shown, retyped) = match crate::state::polish_glyph(ch, i, n, t) {
+            Some(g) => (g, true),
+            None => (ch, false),
+        };
+        match runs.last_mut() {
+            Some((run, was)) if *was == retyped => run.push(shown),
+            _ => runs.push((shown.to_string(), retyped)),
+        }
+    }
+    let out = NSMutableAttributedString::new();
+    for (run, retyped) in runs {
+        out.appendAttributedString(&styled(&run, alpha, if retyped { 0.0 } else { 1.0 }));
+    }
+    Retained::into_super(out)
+}
+
 /// One run of text. `certain` is how far it has turned from the grey of
 /// something the server may still rewrite to the white of something settled.
 fn styled(text: &str, alpha: f64, certain: f64) -> Retained<NSAttributedString> {
     let mix = |unsure: f64, sure: f64| unsure + (sure - unsure) * certain;
+    // Barely greyer than settled: words still being heard have to be easy to
+    // read at once, not only after they settle (2026-12-14; it was 0.62–0.72).
     let color = NSColor::colorWithSRGBRed_green_blue_alpha(
-        mix(0.62, 0.96),
-        mix(0.66, 0.97),
-        mix(0.72, 0.99),
+        mix(0.88, 0.96),
+        mix(0.89, 0.97),
+        mix(0.92, 0.99),
         alpha,
     );
     let style = NSMutableParagraphStyle::new();
@@ -502,6 +533,11 @@ pub struct Voice {
     /// when it started. Kept here so cancelling can say so out loud without
     /// reaching back for the preferences.
     sounds: bool,
+    /// The OpenRouter key and instructions when this dictation is to be
+    /// polished before it is pasted, as the settings said when it started.
+    polish: Option<(String, String)>,
+    /// A finished dictation out being polished; pasted when it comes back.
+    polishing: Option<voi_core::polish::Pending>,
     /// Whether the pointer is on the glass right now — the whole of the cancel
     /// gesture, and the thing the window reads back to you in red.
     over: bool,
@@ -593,6 +629,8 @@ impl Voice {
             beside_pointer: false,
             confirmed: None,
             sounds: false,
+            polish: None,
+            polishing: None,
             over: false,
             hover: 0.0,
             button: false,
@@ -663,6 +701,12 @@ impl Voice {
         if self.session.is_some() {
             return;
         }
+        // Talking again before the last one came back from polishing: that
+        // one goes out as it was heard, first, rather than landing in the
+        // middle of the next.
+        if let Some(pending) = self.polishing.take() {
+            self.deliver(pending.raw().to_string());
+        }
         {
             let mut s = self.shared.lock().unwrap();
             s.settled.clear();
@@ -679,6 +723,7 @@ impl Voice {
         self.released = None;
         self.confirmed = None;
         self.sounds = prefs.sounds;
+        self.polish = polish_for(prefs);
 
         self.session = Some(Dictation::start(
             api_key,
@@ -728,7 +773,7 @@ impl Voice {
     /// press, and — unlike a key — nothing that has to be asked of macOS
     /// first: where the pointer is has never been a secret.
     pub fn hovered(&self) -> bool {
-        self.session.is_some() && self.over
+        (self.session.is_some() || self.polishing.is_some()) && self.over
     }
 
     /// Test the pointer against the glass, in screen coordinates.
@@ -774,12 +819,18 @@ impl Voice {
         // Taking it drops it, and dropping a `Dictation` closes the
         // microphone. Whatever the server sends after that lands nowhere: the
         // frame loop only drains a session it still holds.
-        if self.session.take().is_none() {
+        // Polishing is still before the paste, so it can be thrown away too.
+        let polishing = self.polishing.take().is_some();
+        if self.session.take().is_none() && !polishing {
             return;
         }
         self.finishing = None;
         self.confirmed = None;
-        self.shared.lock().unwrap().listening = false;
+        {
+            let mut s = self.shared.lock().unwrap();
+            s.listening = false;
+            s.polishing = None;
+        }
         // Straight out, without the pause that follows a delivery. There is no
         // result to look at, and holding an empty window up would only make
         // you wait to find out that nothing happened.
@@ -880,6 +931,13 @@ impl Voice {
             }
         }
 
+        if let Some(pending) = &mut self.polishing {
+            if let Some(text) = pending.poll() {
+                self.polishing = None;
+                self.deliver(text);
+            }
+        }
+
         if let Some((since, stay)) = self.confirmed {
             if since.elapsed() >= stay {
                 self.confirmed = None;
@@ -931,7 +989,7 @@ impl Voice {
             });
             // A tenth of a second up and the same down. Instant would be the
             // one thing in this window that snaps.
-            let wanted = if self.over && self.session.is_some() { 1.0 } else { 0.0 };
+            let wanted = if self.hovered() { 1.0 } else { 0.0 };
             // Its own step rather than the meter's `dt`, which is f32.
             let step = (1.0 / 60.0) / 0.10_f64;
             self.hover += (wanted - self.hover).clamp(-step, step);
@@ -1062,12 +1120,28 @@ impl Voice {
         }
     }
 
-    /// The text is final: put it where it was going.
+    /// The text is final: polish it if that is on, and put it where it was
+    /// going.
     fn complete(&mut self, text: String) {
         self.session = None;
         self.finishing = None;
+        self.shared.lock().unwrap().listening = false;
+        if let Some((key, system)) = self.polish.clone().filter(|_| !text.trim().is_empty()) {
+            // The window stays up with what was heard while it is polished:
+            // half a second, and the pointer on it still throws it away.
+            let runtime = crate::engine::runtime().handle();
+            let pending = voi_core::polish::Pending::start(runtime, key, system, text);
+            self.shared.lock().unwrap().polishing = Some(pending.since());
+            self.polishing = Some(pending);
+            return;
+        }
+        self.deliver(text);
+    }
+
+    /// Paste it, and say so.
+    fn deliver(&mut self, text: String) {
         let mut s = self.shared.lock().unwrap();
-        s.listening = false;
+        s.polishing = None;
         // Nothing said, nothing shown. An empty window says it heard nothing
         // perfectly well, and a line of text about it is one more thing to
         // read at the moment you have stopped looking.
@@ -1085,4 +1159,19 @@ impl Voice {
         drop(s);
         self.confirmed = Some((Instant::now(), stay));
     }
+}
+
+/// The key and instructions to polish with, when polishing is on and there is
+/// a key to do it with. On without a key pastes as it was heard, and says why
+/// in the log; Settings says so where the key goes.
+pub(crate) fn polish_for(prefs: &Prefs) -> Option<(String, String)> {
+    if !prefs.polish {
+        return None;
+    }
+    let Some(key) = voi_core::polish::find_key() else {
+        tracing::warn!("polish is on but there is no OpenRouter key; pasting as heard");
+        return None;
+    };
+    let prompt = voi_core::polish::prompt_of(prefs);
+    Some((key, voi_core::polish::system_message(prompt, &prefs.terms)))
 }

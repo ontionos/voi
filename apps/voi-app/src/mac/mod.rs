@@ -817,6 +817,12 @@ pub fn main() {
         let mtm = MainThreadMarker::new().expect("main thread");
         std::process::exit(if settings::check_dictionary(mtm) { 0 } else { 1 });
     }
+    // `Voi --check-polish`: the Polish tab round-trips, and a dictation comes
+    // back polished, or as heard when polishing fails (settings.rs).
+    if args.first().map(String::as_str) == Some("--check-polish") {
+        let mtm = MainThreadMarker::new().expect("main thread");
+        std::process::exit(if settings::check_polish(mtm) { 0 } else { 1 });
+    }
     // `Voi --screenshots DIR`: every window and state drawn into PNGs, none
     // of them shown — the Mac half of the comparison with Windows.
     if args.first().map(String::as_str) == Some("--screenshots") {

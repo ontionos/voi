@@ -13,6 +13,7 @@ pub mod dictation;
 pub mod echo;
 pub mod hotkey;
 pub mod mic_watch;
+pub mod polish;
 pub mod prefs;
 mod recorder;
 mod segment;

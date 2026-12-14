@@ -639,8 +639,81 @@ pub mod parity {
     }
 }
 
+/// While a dictation is being polished: what character `i` of `n` shows,
+/// `t` seconds in — `Some` letter in place of `ch` where the wave is passing.
+///
+/// A wave of retyping runs through the words left to right, again and again:
+/// under it the letters flick through others of the same alphabet and case,
+/// behind it they are themselves again. It says "this text is being
+/// rewritten" in the text itself. It only fills the wait — the moment the
+/// polished text is back it is pasted and the window goes, so it never adds
+/// time. Spaces, punctuation and line breaks stay put, and the font is
+/// monospaced, so nothing reflows.
+///
+/// Shared by both front ends so the Mac and Windows move alike.
+pub fn polish_glyph(ch: char, i: usize, n: usize, t: f64) -> Option<char> {
+    /// One pass across the whole text.
+    const PASS: f64 = 0.5;
+    /// How often a letter under the wave changes.
+    const FLICK: f64 = 0.035;
+    const UK_LOWER: &[char] = &['а', 'б', 'в', 'г', 'д', 'е', 'є', 'ж', 'з', 'и', 'і', 'ї', 'й', 'к', 'л', 'м', 'н', 'о', 'п', 'р', 'с', 'т', 'у', 'ф', 'х', 'ц', 'ч', 'ш', 'щ', 'ь', 'ю', 'я'];
+    const LATIN_LOWER: &[char] = &['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z'];
+    const DIGITS: &[char] = &['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
+
+    let half = 3.0 + 0.06 * n as f64;
+    let travel = n as f64 + 2.0 * half;
+    let at = -half + (t % PASS) / PASS * travel;
+    if (i as f64 - at).abs() >= half {
+        return None;
+    }
+    let pool = if ch.is_ascii_digit() {
+        DIGITS
+    } else if ch.is_ascii_alphabetic() {
+        LATIN_LOWER
+    } else if ('\u{0400}'..='\u{04FF}').contains(&ch) {
+        UK_LOWER
+    } else {
+        return None;
+    };
+    // Which letter, from where and when: changes every flick, differs from
+    // its neighbours, and needs no random-number generator.
+    let tick = (t / FLICK) as u64;
+    let mut h = (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ tick.wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+    h ^= h >> 29;
+    let pick = pool[(h % pool.len() as u64) as usize];
+    Some(if ch.is_uppercase() { pick.to_uppercase().next().unwrap_or(pick) } else { pick })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_polish_wave_retypes_letters_and_moves_on() {
+        use super::polish_glyph;
+        let text: Vec<char> = "Мені треба Voi, 77 разів!".chars().collect();
+        let n = text.len();
+        let under = |t: f64| (0..n).filter(|&i| polish_glyph(text[i], i, n, t).is_some()).collect::<Vec<_>>();
+        // The wave is somewhere, and further right a little later.
+        let (early, later) = (under(0.15), under(0.30));
+        assert!(!early.is_empty() && !later.is_empty());
+        assert!(early.iter().sum::<usize>() * later.len() < later.iter().sum::<usize>() * early.len());
+        for t in [0.1, 0.2, 0.3, 0.4] {
+            for i in 0..n {
+                let ch = text[i];
+                match polish_glyph(ch, i, n, t) {
+                    // Spaces, commas and the like never change.
+                    None => {}
+                    Some(g) => {
+                        assert!(ch.is_alphanumeric(), "{ch:?} changed");
+                        // Same alphabet and case: Cyrillic stays Cyrillic.
+                        assert_eq!(g.is_uppercase(), ch.is_uppercase());
+                        assert_eq!(g.is_ascii(), ch.is_ascii());
+                        assert_eq!(g.is_ascii_digit(), ch.is_ascii_digit());
+                    }
+                }
+            }
+        }
+    }
+
     use super::*;
 
     /// The row is a mirror about its middle. Anything else is a waveform

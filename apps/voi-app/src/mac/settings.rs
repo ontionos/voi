@@ -243,6 +243,16 @@ pub struct Settings {
     margin_reset: Retained<NSButton>,
     sounds: Retained<NSSwitch>,
     launch: Retained<NSSwitch>,
+    /// Polish ▸ the switch, the OpenRouter key, the instructions and their
+    /// reset.
+    polish: Retained<NSSwitch>,
+    polish_key: Retained<NSSecureTextField>,
+    polish_prompt: Retained<NSTextView>,
+    polish_reset: Retained<NSButton>,
+    /// The OpenRouter key as last written, like `key_seen`.
+    polish_key_seen: RefCell<Option<String>>,
+    /// OpenRouter's answer about a key just saved, still to be said.
+    polish_key_check: RefCell<Option<tokio::sync::oneshot::Receiver<anyhow::Result<()>>>>,
     /// What macOS last said about launching at login, so a poll that finds
     /// the switch where it was asks nothing of it.
     launch_seen: Cell<bool>,
@@ -502,12 +512,91 @@ impl Settings {
         spare.push(("Dictionary", dictionary.y - FOOTER));
         status.push(dictionary.footer());
 
+        // Polish: a language model tidies the dictation before it is pasted.
+        let mut polish_page = Page::new(mtm);
+        polish_page.header("Polish");
+        polish_page.begin_group();
+        let middle = polish_page.row("Polish before pasting", ROW);
+        let polish = NSSwitch::initWithFrame(NSSwitch::alloc(mtm), NSRect::ZERO);
+        polish.setFrame(Page::right(polish.fittingSize(), middle));
+        polish_page.add(&polish);
+        let middle = polish_page.row("OpenRouter key", ROW);
+        let polish_key: Retained<NSSecureTextField> = unsafe {
+            msg_send![
+                NSSecureTextField::alloc(mtm),
+                initWithFrame: Page::right(NSSize::new(FIELD, 22.0), middle)
+            ]
+        };
+        polish_key.setPlaceholderString(Some(ns_string!("Paste your key")));
+        polish_page.add(&polish_key);
+        polish_page.end_group();
+        polish_page.hint(
+            "Takes out fillers and false starts and sets out lists, in about half a second. \
+             Only providers that keep nothing; if it fails, it is pasted as heard. \
+             Key at openrouter.ai/keys.",
+        );
+        polish_page.header("Instructions");
+        let box_top = polish_page.y;
+        let box_bottom = FOOTER + 26.0;
+        polish_page.begin_group();
+        polish_page.y = box_bottom;
+        polish_page.end_group();
+        let inner = NSRect::new(
+            NSPoint::new(PAD + 6.0, box_bottom + 6.0),
+            NSSize::new(GROUP - 12.0, box_top - box_bottom - 12.0),
+        );
+        let scroll: Retained<NSScrollView> =
+            unsafe { msg_send![NSScrollView::alloc(mtm), initWithFrame: inner] };
+        scroll.setHasVerticalScroller(true);
+        scroll.setDrawsBackground(false);
+        let polish_prompt: Retained<NSTextView> = unsafe {
+            msg_send![
+                NSTextView::alloc(mtm),
+                initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), inner.size)
+            ]
+        };
+        polish_prompt.setRichText(false);
+        polish_prompt.setAllowsUndo(true);
+        polish_prompt.setDrawsBackground(false);
+        polish_prompt.setFont(Some(&NSFont::systemFontOfSize(12.0)));
+        polish_prompt.setTextContainerInset(NSSize::new(4.0, 6.0));
+        polish_prompt.setVerticallyResizable(true);
+        polish_prompt.setHorizontallyResizable(false);
+        polish_prompt.setMinSize(NSSize::new(0.0, 0.0));
+        polish_prompt.setMaxSize(NSSize::new(1.0e6, 1.0e6));
+        // Typed quotes would turn the prompt's straight ones curly.
+        polish_prompt.setAutomaticQuoteSubstitutionEnabled(false);
+        polish_prompt.setAutomaticDashSubstitutionEnabled(false);
+        if let Some(container) = unsafe { polish_prompt.textContainer() } {
+            container.setWidthTracksTextView(true);
+        }
+        scroll.setDocumentView(Some(&polish_prompt));
+        polish_page.add(&scroll);
+        // Back to the built-in instructions; only there when they differ.
+        let polish_reset = unsafe {
+            NSButton::buttonWithTitle_target_action(ns_string!("Reset"), None, None, mtm)
+        };
+        polish_reset.setButtonType(NSButtonType::PushOnPushOff);
+        polish_reset.setControlSize(NSControlSize::Small);
+        polish_reset.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+        polish_reset.sizeToFit();
+        let size = polish_reset.frame().size;
+        polish_reset.setFrame(NSRect::new(
+            NSPoint::new(PAD, box_bottom - 13.0 - size.height / 2.0),
+            size,
+        ));
+        polish_reset.setToolTip(Some(ns_string!("Back to Voi's own instructions")));
+        polish_page.add(&polish_reset);
+        spare.push(("Polish", polish_page.y - FOOTER));
+        status.push(polish_page.footer());
+
         let tabs = NSTabViewController::new(mtm);
         tabs.setTabStyle(NSTabViewControllerTabStyle::Toolbar);
         tabs.addTabViewItem(&general.into_tab("General", "gearshape"));
         tabs.addTabViewItem(&audio.into_tab("Audio", "mic"));
         tabs.addTabViewItem(&dictation.into_tab("Dictation", "command"));
         tabs.addTabViewItem(&dictionary.into_tab("Dictionary", "character.book.closed"));
+        tabs.addTabViewItem(&polish_page.into_tab("Polish", "wand.and.stars"));
 
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(WIDTH, HEIGHT));
         let style = NSWindowStyleMask::Titled
@@ -551,6 +640,12 @@ impl Settings {
             sounds,
             launch,
             launch_seen: Cell::new(false),
+            polish,
+            polish_key,
+            polish_prompt,
+            polish_reset,
+            polish_key_seen: RefCell::new(None),
+            polish_key_check: RefCell::new(None),
             spare,
             status,
             last: RefCell::new(None),
@@ -662,7 +757,14 @@ impl Settings {
             self.key.setStringValue(&NSString::from_str(&key));
             *self.key_seen.borrow_mut() = Some(key);
         }
+        if let Some(key) = voi_core::polish::find_key() {
+            self.polish_key.setStringValue(&NSString::from_str(&key));
+            *self.polish_key_seen.borrow_mut() = Some(key);
+        }
         let saved = prefs::load();
+        self.polish.setState(if saved.polish { NSControlStateValueOn } else { NSControlStateValueOff });
+        self.polish_prompt
+            .setString(&NSString::from_str(voi_core::polish::prompt_of(&saved)));
         self.languages
             .setStringValue(&NSString::from_str(&prefs::join_list(&saved.languages)));
         self.context
@@ -768,6 +870,13 @@ impl Settings {
         self.margin_reset
             .setHidden((self.margin.doubleValue() - prefs::DEFAULT_MARGIN).abs() < 0.5);
 
+        if self.polish_reset.state() == NSControlStateValueOn {
+            self.polish_reset.setState(NSControlStateValueOff);
+            self.polish_prompt
+                .setString(&NSString::from_str(voi_core::polish::DEFAULT_PROMPT));
+        }
+        self.polish_reset.setHidden(voi_core::polish::own_prompt(&self.polish_prompt.string().to_string()).is_none());
+
         let terms = prefs::parse_list(&self.context.string().to_string());
         let used = terms.iter().map(|t| t.chars().count() + 2).sum::<usize>();
         self.count.setStringValue(&NSString::from_str(&format!(
@@ -804,6 +913,8 @@ impl Settings {
         now.dictation_key = *DictationKey::ALL.get(key).unwrap_or(&DictationKey::default());
         now.dictation_margin = self.margin.doubleValue();
         now.sounds = self.sounds.state() == NSControlStateValueOn;
+        now.polish = self.polish.state() == NSControlStateValueOn;
+        now.polish_prompt = voi_core::polish::own_prompt(&self.polish_prompt.string().to_string());
         now
     }
 
@@ -839,6 +950,32 @@ impl Settings {
                 }
                 *self.key_seen.borrow_mut() = Some(typed);
                 return Some("Key saved.".to_string());
+            }
+        }
+
+        // The OpenRouter key the same way, then asked about: a key that
+        // does not work only shows otherwise as dictations pasted unpolished.
+        let answered = self.polish_key_check.borrow_mut().as_mut().and_then(|rx| rx.try_recv().ok());
+        if let Some(result) = answered {
+            *self.polish_key_check.borrow_mut() = None;
+            return Some(voi_core::polish::key_verdict(&result));
+        }
+        if self.polish_key.currentEditor().is_none() {
+            let typed = self.polish_key.stringValue().to_string();
+            if !typed.trim().is_empty() && Some(typed.clone()) != *self.polish_key_seen.borrow() {
+                let key = match voi_core::polish::save_key(&typed) {
+                    Ok(key) => key,
+                    Err(e) => return Some(format!("Could not save the OpenRouter key: {e}")),
+                };
+                // What was kept, so the field shows the one key it holds.
+                self.polish_key.setStringValue(&NSString::from_str(&key));
+                *self.polish_key_seen.borrow_mut() = Some(key.clone());
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                crate::engine::runtime().spawn(async move {
+                    let _ = tx.send(voi_core::polish::check_key(&key).await);
+                });
+                *self.polish_key_check.borrow_mut() = Some(rx);
+                return Some("OpenRouter key saved; checking it…".to_string());
             }
         }
 
@@ -902,7 +1039,7 @@ impl Settings {
             prefs::join_list(&saved.languages)
         };
         format!(
-            "Saved: {languages}, {} term{}, {}, {} {}, {:.0}pt in, sound {}.",
+            "Saved: {languages}, {} term{}, {}, {} {}, {:.0}pt in, sound {}, polish {}.",
             saved.terms.len(),
             if saved.terms.len() == 1 { "" } else { "s" },
             saved.microphone.as_deref().unwrap_or("default microphone"),
@@ -913,7 +1050,12 @@ impl Settings {
                 saved.dictation_spot.label().to_lowercase()
             },
             saved.dictation_margin,
-            if saved.sounds { "on" } else { "off" }
+            if saved.sounds { "on" } else { "off" },
+            match (saved.polish, saved.polish_prompt.is_some()) {
+                (false, _) => "off",
+                (true, false) => "on",
+                (true, true) => "on, own instructions",
+            }
         )
     }
 
@@ -1024,5 +1166,94 @@ pub fn check_dictionary(mtm: MainThreadMarker) -> bool {
         ),
         fits(copy) && fits(paste) && apart(copy, paste) && apart(paste, count) && copy.origin.x >= PAD - 6.0,
     );
+    ok
+}
+
+/// `Voi --check-polish`: the Polish tab's controls come back as set, the
+/// reset puts the built-in instructions back, and a dictation sent off to be
+/// polished comes back — polished with a working key, as heard with a broken
+/// one. Nothing on screen, nothing saved; the phrase is made up.
+pub fn check_polish(mtm: MainThreadMarker) -> bool {
+    use voi_core::polish;
+    let mut ok = true;
+    let mut check = |what: &str, good: bool| {
+        println!("{} {what}", if good { "ok  " } else { "FAIL" });
+        ok &= good;
+    };
+    let file = prefs::path().ok().and_then(|p| std::fs::read(p).ok());
+
+    let settings = Settings::new(mtm);
+    settings.fill();
+    let saved = prefs::load();
+    check(
+        "the switch shows what is saved",
+        (settings.polish.state() == NSControlStateValueOn) == saved.polish,
+    );
+    check(
+        "the box shows the instructions in force",
+        settings.polish_prompt.string().to_string() == polish::prompt_of(&saved),
+    );
+
+    settings.polish.setState(NSControlStateValueOn);
+    settings.polish_prompt.setString(ns_string!("Only fix punctuation."));
+    settings.tidy();
+    let now = settings.snapshot();
+    check("switched on, it reads on", now.polish);
+    check(
+        "own instructions are kept as written",
+        now.polish_prompt.as_deref() == Some("Only fix punctuation."),
+    );
+    check("and Reset shows up", !settings.polish_reset.isHidden());
+    // That both survive the settings file is voi-core's
+    // prefs_survive_being_written_and_read.
+
+    settings.polish_reset.setState(NSControlStateValueOn);
+    settings.tidy();
+    check(
+        "Reset puts Voi's own instructions back",
+        settings.polish_prompt.string().to_string() == polish::DEFAULT_PROMPT,
+    );
+    check("and is stored as no instructions of one's own", settings.snapshot().polish_prompt.is_none());
+    check("and hides itself", settings.polish_reset.isHidden());
+    settings.polish.setState(NSControlStateValueOff);
+    check("switched off, it reads off", !settings.snapshot().polish);
+
+    let raw = "ну короче давай завтра о третій ні о четвертій созвонимось";
+    let system = polish::system_message(polish::DEFAULT_PROMPT, &[]);
+    let wait = |mut pending: polish::Pending| {
+        let started = std::time::Instant::now();
+        loop {
+            if let Some(text) = pending.poll() {
+                return (text, started.elapsed());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    let runtime = crate::engine::runtime().handle();
+    let (back, took) = wait(polish::Pending::start(runtime, "sk-or-not-a-key".into(), system.clone(), raw.into()));
+    check(
+        &format!("a broken key pastes it as heard, after {} ms", took.as_millis()),
+        back == raw && took < polish::TIMEOUT + std::time::Duration::from_millis(500),
+    );
+    let verdict = runtime.block_on(polish::check_key("sk-or-v1-not-a-key"));
+    check(
+        "a broken key is called rejected in Settings",
+        polish::key_verdict(&verdict).starts_with("OpenRouter rejected"),
+    );
+    match polish::find_key().or_else(|| std::env::var(polish::KEY_NAME).ok()) {
+        Some(key) => {
+            let verdict = runtime.block_on(polish::check_key(&key));
+            check("the saved key is one OpenRouter knows", verdict.is_ok());
+            let (back, took) = wait(polish::Pending::start(runtime, key, system, raw.into()));
+            check(
+                &format!("a working key polishes it, in {} ms", took.as_millis()),
+                back != raw && back.contains("четвертій") && !back.contains("третій") && !back.contains("короче"),
+            );
+        }
+        None => println!("skip no OpenRouter key: the live polish was not tried"),
+    }
+
+    let after = prefs::path().ok().and_then(|p| std::fs::read(p).ok());
+    check("nothing was saved", after == file);
     ok
 }

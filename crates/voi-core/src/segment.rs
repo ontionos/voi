@@ -228,13 +228,13 @@ mod tests {
     fn contiguous_tokens_join_into_one_segment() {
         let mut b = SegmentBuilder::new(Origin::Mic);
         let done = b.push(vec![
-            tok("При", 0, 100, Some(1), "uk"),
-            tok("віт", 100, 200, Some(1), "uk"),
-            tok(" світ", 200, 400, Some(1), "uk"),
+            tok("Hel", 0, 100, Some(1), "uk"),
+            tok("lo", 100, 200, Some(1), "uk"),
+            tok(" world", 200, 400, Some(1), "uk"),
         ]);
         assert!(done.is_empty(), "nothing should close while speech continues");
         let s = b.flush().unwrap();
-        assert_eq!(s.text, "Привіт світ");
+        assert_eq!(s.text, "Hello world");
         assert_eq!(s.start_ms, 0);
         assert_eq!(s.end_ms, 400);
         assert_eq!(s.origin, Origin::Mic);
@@ -268,8 +268,8 @@ mod tests {
     fn dominant_language_labels_a_code_switched_segment() {
         let mut b = SegmentBuilder::new(Origin::Mic);
         b.push(vec![
-            tok("я", 0, 50, Some(1), "uk"),
-            tok(" зроблю", 50, 150, Some(1), "uk"),
+            tok("I", 0, 50, Some(1), "uk"),
+            tok(" will", 50, 150, Some(1), "uk"),
             tok(" deployment", 150, 300, Some(1), "en"),
         ]);
         assert_eq!(b.flush().unwrap().language.as_deref(), Some("uk"));
@@ -297,12 +297,12 @@ mod tests {
     fn trailing_punctuation_joins_the_previous_sentence() {
         let mut b = SegmentBuilder::new(Origin::Mic);
         let done = b.push(vec![
-            tok("Вау, працює", 0, 800, Some(1), "uk"),
+            tok("Wow, it works", 0, 800, Some(1), "uk"),
             // Full stop lands well after the pause that ended the sentence.
             tok(".", 800 + GAP_MS + 400, 2200, Some(1), "uk"),
         ]);
         assert!(done.is_empty(), "punctuation must not start a new segment");
-        assert_eq!(b.flush().unwrap().text, "Вау, працює.");
+        assert_eq!(b.flush().unwrap().text, "Wow, it works.");
     }
 
     #[test]
@@ -310,12 +310,12 @@ mod tests {
         let mut b = SegmentBuilder::new(Origin::Mic);
         assert_eq!(b.open_text(), "");
         b.push(vec![
-            tok("Привіт", 0, 200, Some(1), "uk"),
-            tok(" світ", 200, 400, Some(1), "uk"),
+            tok("Hello", 0, 200, Some(1), "uk"),
+            tok(" world", 200, 400, Some(1), "uk"),
         ]);
         // Live display needs this; otherwise the text disappears between
         // finalization and the segment closing.
-        assert_eq!(b.open_text(), "Привіт світ");
+        assert_eq!(b.open_text(), "Hello world");
         b.flush();
         assert_eq!(b.open_text(), "");
     }
@@ -325,22 +325,22 @@ mod tests {
     #[test]
     fn a_pause_closes_the_segment_before_the_next_phrase_is_final() {
         let mut b = SegmentBuilder::new(Origin::Mic);
-        b.push(vec![tok("перша фраза", 0, 1000, Some(1), "uk")]);
+        b.push(vec![tok("first phrase", 0, 1000, Some(1), "uk")]);
 
         // Same gap, but seen through an unstable token starting the next phrase.
         let closed = b
             .split_before(1000 + GAP_MS + 200)
             .expect("a pause must close the open segment right away");
-        assert_eq!(closed.text, "перша фраза");
+        assert_eq!(closed.text, "first phrase");
         assert_eq!(b.open_text(), "", "and leave nothing behind");
     }
 
     #[test]
     fn a_short_pause_does_not_split() {
         let mut b = SegmentBuilder::new(Origin::Mic);
-        b.push(vec![tok("слово", 0, 500, Some(1), "uk")]);
+        b.push(vec![tok("word", 0, 500, Some(1), "uk")]);
         assert!(b.split_before(500 + GAP_MS - 100).is_none());
-        assert_eq!(b.open_text(), "слово");
+        assert_eq!(b.open_text(), "word");
     }
 
     #[test]
@@ -355,7 +355,7 @@ mod tests {
     fn a_file_is_attributed_by_voice_not_by_side() {
         let mut b = SegmentBuilder::diarized();
         let done = b.push(vec![
-            tok("привіт", 0, 500, Some(1), "uk"),
+            tok("hello", 0, 500, Some(1), "uk"),
             tok("hello", 2000, 2500, Some(2), "en"),
         ]);
         assert_eq!(done[0].speaker_label, "Speaker 1");
@@ -366,7 +366,7 @@ mod tests {
     #[test]
     fn a_live_call_is_attributed_by_side() {
         let mut mic = SegmentBuilder::new(Origin::Mic);
-        mic.push(vec![tok("я", 0, 100, Some(1), "uk")]);
+        mic.push(vec![tok("I", 0, 100, Some(1), "uk")]);
         assert_eq!(mic.flush().unwrap().speaker_label, "You");
 
         let mut system = SegmentBuilder::new(Origin::System);

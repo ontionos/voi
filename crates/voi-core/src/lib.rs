@@ -62,7 +62,7 @@ pub struct SessionMeta {
 /// ```text
 /// # 2026-08-03 21:40
 ///
-/// You: привіт
+/// You: hi there
 /// Them: hello
 /// ```
 ///
@@ -278,7 +278,7 @@ mod tests {
     fn a_session_is_one_readable_file() {
         let root = tmp();
         let mut s = Session::create(&root).unwrap();
-        s.append(&seg(Origin::Mic, 0, "привіт")).unwrap();
+        s.append(&seg(Origin::Mic, 0, "hi there")).unwrap();
         s.append(&seg(Origin::System, 600, "hello")).unwrap();
         let path = s.path.clone();
         let meta = s.finish().unwrap();
@@ -288,7 +288,7 @@ mod tests {
         assert_eq!(path.extension().unwrap(), "md");
 
         let text = read_transcript(&path).unwrap();
-        assert!(text.contains("You: привіт"), "got:
+        assert!(text.contains("You: hi there"), "got:
 {text}");
         assert!(text.contains("Them: hello"), "got:
 {text}");
@@ -318,15 +318,15 @@ mod tests {
     fn speakers_are_separated_by_a_blank_line() {
         let root = tmp();
         let mut s = Session::create(&root).unwrap();
-        s.append(&seg(Origin::Mic, 0, "перше")).unwrap();
-        s.append(&seg(Origin::Mic, 600, "друге")).unwrap();
+        s.append(&seg(Origin::Mic, 0, "first")).unwrap();
+        s.append(&seg(Origin::Mic, 600, "second")).unwrap();
         s.append(&seg(Origin::System, 1200, "theirs")).unwrap();
         let path = s.path.clone();
         s.finish().unwrap();
 
         let text = read_transcript(&path).unwrap();
         assert!(
-            text.contains("[0:00:00] You: перше\n[0:00:00] You: друге\n\n[0:00:01] Them: theirs"),
+            text.contains("[0:00:00] You: first\n[0:00:00] You: second\n\n[0:00:01] Them: theirs"),
             "got:\n{text}"
         );
         std::fs::remove_dir_all(&root).ok();

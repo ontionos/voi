@@ -243,7 +243,7 @@ mod tests {
     #[test]
     fn what_gets_typed_is_tidy() {
         // Tokens arrive with their spaces attached, settled and unstable both.
-        assert_eq!(assembled(" Привіт", " світ"), "Привіт світ");
+        assert_eq!(assembled(" Hello", " world"), "Hello world");
         // The seam between the two is where a double space shows up.
         assert_eq!(assembled("one ", " two"), "one two");
         assert_eq!(assembled("", ""), "");

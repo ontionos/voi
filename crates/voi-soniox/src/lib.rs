@@ -662,15 +662,15 @@ mod tests {
     #[test]
     fn final_and_pending_are_separated() {
         let json = r#"{"tokens":[
-            {"text":"Привіт","is_final":true},
-            {"text":" світ","is_final":false}
+            {"text":"Hello","is_final":true},
+            {"text":" world","is_final":false}
         ]}"#;
         let (events, _) = acc().ingest(json).unwrap();
         assert_eq!(events[0], TranscriptEvent::Final(vec![Token {
-            text: "Привіт".into(), is_final: true, ..Default::default()
+            text: "Hello".into(), is_final: true, ..Default::default()
         }]));
         match &events[1] {
-            TranscriptEvent::Pending(t) => assert_eq!(t[0].text, " світ"),
+            TranscriptEvent::Pending(t) => assert_eq!(t[0].text, " world"),
             other => panic!("expected Pending, got {other:?}"),
         }
     }

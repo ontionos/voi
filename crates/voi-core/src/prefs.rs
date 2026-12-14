@@ -426,7 +426,8 @@ pub fn language_code(input: &str) -> String {
     const NAMES: [(&str, &str); 24] = [
         ("english", "en"),
         ("ukrainian", "uk"),
-        ("українська", "uk"),
+        // The Ukrainian name, written in Cyrillic.
+        ("\u{0443}\u{043a}\u{0440}\u{0430}\u{0457}\u{043d}\u{0441}\u{044c}\u{043a}\u{0430}", "uk"),
         ("russian", "ru"),
         ("polish", "pl"),
         ("german", "de"),
@@ -473,7 +474,7 @@ mod tests {
     /// pasted back, here or into another Voi.
     #[test]
     fn a_copied_dictionary_pastes_back_whole_and_only_once() {
-        let terms: Vec<String> = ["Soniox", "playable ad", "Gear Up", "Київ"].map(String::from).into();
+        let terms: Vec<String> = ["Soniox", "playable ad", "Gear Up", "Zürich"].map(String::from).into();
         let copied = join_list(&terms);
         assert!(!copied.contains('\n'), "one line");
         assert_eq!(parse_list(&copied), terms, "every word back, in order");
@@ -483,9 +484,9 @@ mod tests {
         assert_eq!(empty, terms);
 
         let mut have: Vec<String> = vec!["soniox".into(), "Voi".into(), "Gear Up".into()];
-        let pasted = "Soniox; playable ad\r\nGear Up\n\n, Voi ,Київ";
+        let pasted = "Soniox; playable ad\r\nGear Up\n\n, Voi ,Zürich";
         assert_eq!(merge_list(&mut have, pasted), (3, 2), "Voi and Gear Up already there");
-        assert_eq!(have, ["soniox", "Voi", "Gear Up", "Soniox", "playable ad", "Київ"], "case counts");
+        assert_eq!(have, ["soniox", "Voi", "Gear Up", "Soniox", "playable ad", "Zürich"], "case counts");
         assert_eq!(merge_list(&mut have, "  ;, \r\n"), (0, 0), "nothing on the clipboard");
     }
 

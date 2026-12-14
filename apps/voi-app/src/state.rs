@@ -656,7 +656,8 @@ pub fn polish_glyph(ch: char, i: usize, n: usize, t: f64) -> Option<char> {
     const PASS: f64 = 0.5;
     /// How often a letter under the wave changes.
     const FLICK: f64 = 0.035;
-    const UK_LOWER: &[char] = &['а', 'б', 'в', 'г', 'д', 'е', 'є', 'ж', 'з', 'и', 'і', 'ї', 'й', 'к', 'л', 'м', 'н', 'о', 'п', 'р', 'с', 'т', 'у', 'ф', 'х', 'ц', 'ч', 'ш', 'щ', 'ь', 'ю', 'я'];
+    /// The Ukrainian alphabet, lower case.
+    const UK_LOWER: &[char] = &['\u{0430}', '\u{0431}', '\u{0432}', '\u{0433}', '\u{0491}', '\u{0434}', '\u{0435}', '\u{0454}', '\u{0436}', '\u{0437}', '\u{0438}', '\u{0456}', '\u{0457}', '\u{0439}', '\u{043a}', '\u{043b}', '\u{043c}', '\u{043d}', '\u{043e}', '\u{043f}', '\u{0440}', '\u{0441}', '\u{0442}', '\u{0443}', '\u{0444}', '\u{0445}', '\u{0446}', '\u{0447}', '\u{0448}', '\u{0449}', '\u{044c}', '\u{044e}', '\u{044f}'];
     const LATIN_LOWER: &[char] = &['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z'];
     const DIGITS: &[char] = &['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
 
@@ -689,7 +690,7 @@ mod tests {
     #[test]
     fn the_polish_wave_retypes_letters_and_moves_on() {
         use super::polish_glyph;
-        let text: Vec<char> = "Мені треба Voi, 77 разів!".chars().collect();
+        let text: Vec<char> = "\u{041c}\u{0435}\u{043d}\u{0456} \u{0442}\u{0440}\u{0435}\u{0431}\u{0430} Voi, 77 \u{0440}\u{0430}\u{0437}\u{0456}\u{0432}!".chars().collect();
         let n = text.len();
         let under = |t: f64| (0..n).filter(|&i| polish_glyph(text[i], i, n, t).is_some()).collect::<Vec<_>>();
         // The wave is somewhere, and further right a little later.
@@ -869,12 +870,12 @@ mod tests {
     #[test]
     fn each_line_says_who_spoke() {
         let mut s = State { mode: Mode::Recording, ..Default::default() };
-        s.push_line(Origin::Mic, "привіт".into());
+        s.push_line(Origin::Mic, "hi".into());
         s.push_line(Origin::System, "hello".into());
-        s.set_pending(Origin::Mic, String::new(), "ще не фінал".into(), Some(0));
+        s.set_pending(Origin::Mic, String::new(), "not final yet".into(), Some(0));
         assert_eq!(
             s.transcript_text(),
-            "You: привіт\nThem: hello\nYou: ще не фінал"
+            "You: hi\nThem: hello\nYou: not final yet"
         );
     }
 
@@ -960,10 +961,10 @@ mod tests {
     #[test]
     fn a_live_tail_from_each_side_is_shown() {
         let mut s = State { mode: Mode::Recording, ..Default::default() };
-        s.set_pending(Origin::Mic, String::new(), "я кажу".into(), Some(1_000));
+        s.set_pending(Origin::Mic, String::new(), "I say".into(), Some(1_000));
         s.set_pending(Origin::System, String::new(), "they speak".into(), Some(2_000));
         // In the order the two were begun — see the test above.
-        assert_eq!(s.transcript_text(), "You: я кажу\nThem: they speak");
+        assert_eq!(s.transcript_text(), "You: I say\nThem: they speak");
     }
 
     /// Words Soniox has already finalized must look settled straight away,
@@ -973,8 +974,8 @@ mod tests {
     #[test]
     fn finalized_words_are_settled_while_the_segment_is_still_open() {
         let mut s = State { mode: Mode::Recording, ..Default::default() };
-        s.push_line(Origin::Mic, "готовий рядок".into());
-        s.set_pending(Origin::Mic, "вже фінальне".into(), " ще ні".into(), Some(0));
+        s.push_line(Origin::Mic, "a finished line".into());
+        s.set_pending(Origin::Mic, "already final".into(), " not yet".into(), Some(0));
 
         let runs = s.display_runs();
         let live: Vec<&str> = runs
@@ -982,15 +983,15 @@ mod tests {
             .filter(|(_, live)| *live)
             .map(|(t, _)| t.as_str())
             .collect();
-        assert_eq!(live, vec![" ще ні"], "only the unstable part may look live");
+        assert_eq!(live, vec![" not yet"], "only the unstable part may look live");
 
         let settled: String = runs
             .iter()
             .filter(|(_, live)| !*live)
             .map(|(t, _)| t.as_str())
             .collect();
-        assert!(settled.contains("вже фінальне"));
-        assert!(settled.contains("готовий рядок"));
+        assert!(settled.contains("already final"));
+        assert!(settled.contains("a finished line"));
     }
 
     /// A sentence must not be split across lines just because part of it is
@@ -998,8 +999,8 @@ mod tests {
     #[test]
     fn settled_and_live_text_share_one_line() {
         let mut s = State { mode: Mode::Recording, ..Default::default() };
-        s.set_pending(Origin::Mic, "початок".into(), " кінець".into(), Some(0));
-        assert_eq!(s.transcript_text(), "You: початок кінець");
+        s.set_pending(Origin::Mic, "start".into(), " end".into(), Some(0));
+        assert_eq!(s.transcript_text(), "You: start end");
     }
 
     /// The live line must read character for character like the settled line it
@@ -1009,10 +1010,10 @@ mod tests {
     #[test]
     fn a_live_line_matches_the_settled_line_it_becomes() {
         let mut live = State { mode: Mode::Recording, ..Default::default() };
-        live.set_pending(Origin::Mic, " Привіт".into(), " світ".into(), Some(0));
+        live.set_pending(Origin::Mic, " Hello".into(), " world".into(), Some(0));
 
         let mut settled = State { mode: Mode::Recording, ..Default::default() };
-        settled.push_line(Origin::Mic, "Привіт світ".to_string());
+        settled.push_line(Origin::Mic, "Hello world".to_string());
 
         assert_eq!(live.transcript_text(), settled.transcript_text());
     }

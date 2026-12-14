@@ -56,13 +56,10 @@ SignedUninstaller=yes
 
 [Languages]
 Name: "en"; MessagesFile: "compiler:Default.isl"
-Name: "uk"; MessagesFile: "compiler:Languages\Ukrainian.isl"
 
 [CustomMessages]
 en.AtSignIn=Start Voi when I sign in
-uk.AtSignIn=Запускати Voi під час входу в систему
 en.StartNow=Start Voi now
-uk.StartNow=Запустити Voi зараз
 
 [Tasks]
 Name: "atsignin"; Description: "{cm:AtSignIn}"

@@ -306,7 +306,7 @@ One Markdown file per session in `~/Library/Application Support/voi/sessions/`
 ```
 # 2026-08-04 00:18
 
-[0:00:00] You: коротше, я думаю, дедлайн реалістичний
+[0:00:00] You: so, I think the deadline is realistic
 [0:00:06] Them: agreed, let's ship it
 ```
 

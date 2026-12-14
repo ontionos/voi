@@ -1218,7 +1218,7 @@ pub fn check_polish(mtm: MainThreadMarker) -> bool {
     settings.polish.setState(NSControlStateValueOff);
     check("switched off, it reads off", !settings.snapshot().polish);
 
-    let raw = "ну короче давай завтра о третій ні о четвертій созвонимось";
+    let raw = "um so let's meet tomorrow at three no at four";
     let system = polish::system_message(polish::DEFAULT_PROMPT, &[]);
     let wait = |mut pending: polish::Pending| {
         let started = std::time::Instant::now();
@@ -1247,7 +1247,7 @@ pub fn check_polish(mtm: MainThreadMarker) -> bool {
             let (back, took) = wait(polish::Pending::start(runtime, key, system, raw.into()));
             check(
                 &format!("a working key polishes it, in {} ms", took.as_millis()),
-                back != raw && back.contains("четвертій") && !back.contains("третій") && !back.contains("короче"),
+                back != raw && back.contains("four") && !back.contains("three") && !back.contains("um "),
             );
         }
         None => println!("skip no OpenRouter key: the live polish was not tried"),

@@ -20,8 +20,8 @@ A 22.9s EN/UK/RU fixture generated with macOS TTS voices (Kathy, Lesya, Milena) 
 streamed to the real Soniox API. Results:
 
 - Transcription accurate across all three languages.
-- Code-switching handled correctly: `я зроблю деплоймент на staging` — English
-  technical term kept in Latin script, surrounding Ukrainian transliterated properly.
+- Code-switching handled correctly: a Ukrainian sentence with "staging" in it kept
+  the English technical term in Latin script and the Ukrainian around it in Cyrillic.
 - Per-token language identification fired correctly (`en: 23, uk: 58, ru: 32`).
 - First-token latency: 1.50s.
 - **Speaker diarization proved unreliable** — it split a single continuous English
